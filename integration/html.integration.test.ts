@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -65,10 +65,15 @@ type Rgb = readonly [number, number, number];
 const BAND_CSS_PX = 100;
 const bandColor = (red: number, band: number): Rgb => [red, band * 5, 0];
 
-function bands(red: number): string {
+function bandRows(red: number, count = 40): string {
   const band = (i: number) => `<div style="height: ${BAND_CSS_PX}px; background: rgb(${bandColor(red, i).join()})"></div>`;
-  return `<!doctype html><body style="margin: 0">${Array.from({ length: 40 }, (_, i) => band(i)).join("")}</body>`;
+  return Array.from({ length: count }, (_, i) => band(i)).join("");
 }
+
+const bands = (red: number, count = 40, head = "") => `<!doctype html>${head}<body style="margin: 0">${bandRows(red, count)}</body>`;
+
+const bandsAddedBy = (schedule: string, head = "") => (red: number) =>
+  `<!doctype html>${head}<body style="margin: 0"><script>(${schedule})(() => document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(bandRows(red))}))</script></body>`;
 
 const svg = (fill: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="rgb(${fill})"/></svg>`;
@@ -91,6 +96,8 @@ function colorAt(browserPage: BrowserPage, png: string, x: number, y: number): P
     )
     .catch(() => null);
 }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const near = (a: Rgb | null, b: Rgb) => a !== null && a.every((v, i) => Math.abs(v - b[i]!) <= 2);
 
@@ -365,7 +372,7 @@ describe.skipIf(!exe)("html page", () => {
 
     test("a stylesheet the page loads is not watched, only the file itself", async () => {
       const file = await openWatched("solo.html", filled(before));
-      const quiet = () => new Promise((r) => setTimeout(r, 300));
+      const quiet = () => sleep(300);
       try {
         writeFileSync(join(dir, "style.css"), "p { color: red }");
         writeFileSync(file.path, filled(after));
@@ -380,21 +387,123 @@ describe.skipIf(!exe)("html page", () => {
       }
     }, 30000);
 
+    const scrolled = () => browserPage.evaluate(() => scrollY).catch(() => null);
+    const showsBand = (red: number, band: number) => until(async () => near(await topLeft(seen.frames.at(-1)!), bandColor(red, band)));
+
+    async function scrollToBand(red: number, band: number): Promise<void> {
+      await until(async () => {
+        await browserPage.evaluate((top: number) => scrollTo({ top, behavior: "instant" }), band * BAND_CSS_PX).catch(() => {});
+        return near(await topLeft(seen.frames.at(-1)!), bandColor(red, band));
+      });
+    }
+
     test("a page reloaded on save comes back where it was scrolled, also after saves in quick succession", async () => {
       const file = await openWatched("scrolled.html", bands(0));
-      const band = 10;
-      const scrolled = () => browserPage.evaluate(() => scrollY).catch(() => null);
       try {
-        await until(async () => {
-          await browserPage.evaluate((y: number) => scrollTo(0, y), band * BAND_CSS_PX).catch(() => {});
-          return near(await topLeft(seen.frames.at(-1)!), bandColor(0, band));
-        });
+        await scrollToBand(0, 10);
         for (const red of [80, 160, 240]) {
           writeFileSync(file.path, bands(red));
-          await new Promise((r) => setTimeout(r, 40));
+          await sleep(40);
         }
-        await until(async () => near(await topLeft(seen.frames.at(-1)!), bandColor(240, band)));
-        await until(async () => (await scrolled()) === band * BAND_CSS_PX);
+        await showsBand(240, 10);
+        await until(async () => (await scrolled()) === 10 * BAND_CSS_PX);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test.each([
+      ["adds its content two animation frames in", bandsAddedBy("(f) => requestAnimationFrame(() => requestAnimationFrame(f))")],
+      ["adds its content 300ms after it loads", bandsAddedBy('(f) => addEventListener("load", () => setTimeout(f, 300))')],
+      ["restores its scroll position itself", (red: number) => bands(red, 40, '<script>history.scrollRestoration = "manual"</script>')],
+    ] as const)("a page that %s comes back where it was scrolled", async (_, write) => {
+      const file = await openWatched("late.html", write(0));
+      try {
+        await scrollToBand(0, 10);
+        writeFileSync(file.path, write(240));
+        await showsBand(240, 10);
+        await until(async () => (await scrolled()) === 10 * BAND_CSS_PX);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("a page that scrolls smoothly is put back where it was at once, not scrolled there", async () => {
+      const write = bandsAddedBy("(f) => requestAnimationFrame(() => requestAnimationFrame(f))", "<style>html { scroll-behavior: smooth }</style>");
+      const file = await openWatched("smooth.html", write(0));
+      try {
+        await scrollToBand(0, 10);
+        const from = seen.frames.length;
+        writeFileSync(file.path, write(240));
+        await showsBand(240, 10);
+        const shown: number[] = [];
+        for (const png of seen.frames.slice(from)) {
+          const color = await topLeft(png);
+          if (color && Math.abs(color[0] - 240) <= 2) shown.push(Math.round(color[1] / 5));
+        }
+        expect(shown.filter((band) => band !== 0 && band !== 10)).toEqual([]);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("a save that removes the file before writing it again comes back where it was scrolled", async () => {
+      const file = await openWatched("replaced.html", bands(0));
+      try {
+        await scrollToBand(0, 10);
+        unlinkSync(file.path);
+        await until(() => browserPage.url().startsWith("chrome-error:"));
+        writeFileSync(file.path, bands(80));
+        await showsBand(80, 10);
+        await until(async () => (await scrolled()) === 10 * BAND_CSS_PX);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("once the reader scrolls, a save keeps the page where the reader left it", async () => {
+      const file = await openWatched("moved.html", bands(0));
+      try {
+        await scrollToBand(0, 10);
+        writeFileSync(file.path, bands(80));
+        await showsBand(80, 10);
+        page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: 5 * BAND_CSS_PX });
+        await until(async () => (await scrolled()) === 15 * BAND_CSS_PX);
+        writeFileSync(file.path, bands(160));
+        await showsBand(160, 15);
+        await until(async () => (await scrolled()) === 15 * BAND_CSS_PX);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("a page that got shorter is shown at its end, and left to itself once its height settles", async () => {
+      const file = await openWatched("shorter.html", bands(0));
+      try {
+        await scrollToBand(0, 30);
+        writeFileSync(file.path, bands(80, 20));
+        await until(async () => (await scrolled()) === 20 * BAND_CSS_PX - PANE.heightCss);
+        await until(async () => {
+          await browserPage.evaluate(() => scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
+          await sleep(100);
+          return (await scrolled()) === 0;
+        }, 10000);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("a reader's scroll while the page waits for its content keeps it from coming back", async () => {
+      const write = bandsAddedBy('(f) => addEventListener("load", () => setTimeout(f, 1000))');
+      const file = await openWatched("waiting.html", write(0));
+      try {
+        await scrollToBand(0, 10);
+        writeFileSync(file.path, write(80));
+        await until(async () => near(await topLeft(seen.frames.at(-1)!), [255, 255, 255]));
+        page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: -BAND_CSS_PX });
+        await showsBand(80, 0);
+        await sleep(300);
+        expect(await scrolled()).toBe(0);
       } finally {
         await file.close();
       }
@@ -405,7 +514,7 @@ describe.skipIf(!exe)("html page", () => {
       await show(fixture("page.html"), PANE);
       for (let i = 0; i < 24; i++) {
         await page.reload();
-        await new Promise((r) => setTimeout(r, 1 + (i % 6)));
+        await sleep(1 + (i % 6));
         await page.reload();
       }
       expect(browserPage.url()).toBe(fixture("page.html"));

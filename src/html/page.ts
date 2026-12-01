@@ -7,6 +7,8 @@ import type { KeyEvent, MouseEvent } from "./input.ts";
 const SCREENCAST = { format: "png" } as const;
 const RETRY_MS = 10;
 const RETRY_MAX_MS = 1000;
+const RESTORE_WORLD = "mdpx";
+const RESTORE_QUIET_MS = 3000;
 
 export type DialogType = Protocol.Page.DialogType;
 
@@ -85,7 +87,37 @@ function closeDialog(dialog: Dialog, events: PageEvents): void {
   events.dialog(dialog.type(), dialog.message());
 }
 
+function restoreScroll(path: string, x: number, y: number, quietMs: number): void {
+  if (window !== window.top || location.pathname !== path) return;
+  const input = ["wheel", "mousedown", "keydown"];
+  let loaded = false;
+  let height = -1;
+  let changedAt = 0;
+  let frame = 0;
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    for (const type of input) removeEventListener(type, stop, true);
+  };
+  const step = (now: number) => {
+    const current = document.scrollingElement?.scrollHeight ?? 0;
+    if (current !== height) {
+      height = current;
+      changedAt = now;
+    }
+    scrollTo({ left: x, top: y, behavior: "instant" });
+    const there = Math.abs(scrollX - x) < 1 && Math.abs(scrollY - y) < 1;
+    if (loaded && (there || now - changedAt > quietMs)) stop();
+    else frame = requestAnimationFrame(step);
+  };
+  addEventListener("load", () => (loaded = true), { once: true });
+  for (const type of input) addEventListener(type, stop, true);
+  frame = requestAnimationFrame(step);
+}
+
 export class HtmlPage {
+  private document = "";
+  private kept: { path: string; script: Promise<string | null> } | null = null;
+
   private constructor(
     private readonly page: BrowserPage,
     private readonly session: CDPSession,
@@ -99,7 +131,9 @@ export class HtmlPage {
       events.frame(data).then(ack, ack);
     });
     session.on("Page.frameNavigated", ({ frame }) => {
-      if (!frame.parentId) events.navigated(frame.unreachableUrl ?? frame.url);
+      if (frame.parentId) return;
+      html.document = frame.unreachableUrl ?? frame.url;
+      events.navigated(html.document);
     });
     page.on("dialog", (dialog) => closeDialog(dialog, events));
     await session.send("Page.enable");
@@ -119,16 +153,25 @@ export class HtmlPage {
   }
 
   mouse(event: MouseEvent): void {
+    if (event.type === "mousePressed" || event.type === "mouseWheel") this.forgetScroll();
     this.session.send("Input.dispatchMouseEvent", event).catch(() => {});
   }
 
   key(event: KeyEvent): void {
+    if (event.type !== "keyUp") this.forgetScroll();
     this.session.send("Input.dispatchKeyEvent", event).catch(() => {});
   }
 
-  /** Chrome brings the page back to where it was scrolled, if the page is that tall by the time it loads. */
-  reload(): Promise<void> {
-    return this.retryThroughHandover(() => this.session.send("Page.reload"));
+  /** The position is read once and kept until the reader moves the page: a page still coming back would read short of it. */
+  async reload(): Promise<void> {
+    const path = new URL(this.document).pathname;
+    let kept = this.kept;
+    if (kept?.path !== path) {
+      this.forgetScroll();
+      kept = this.kept = { path, script: this.retryThroughHandover(() => this.keepScroll(path)) };
+    }
+    await kept.script;
+    await this.retryThroughHandover(() => this.session.send("Page.reload"));
   }
 
   private async setViewport(geometry: FrameGeometry): Promise<void> {
@@ -136,8 +179,24 @@ export class HtmlPage {
     await this.page.setViewport({ width: geometry.widthCss, height: geometry.heightCss, deviceScaleFactor: 0 });
   }
 
-  private startScreencast(): Promise<void> {
-    return this.retryThroughHandover(() => this.session.send("Page.startScreencast", SCREENCAST));
+  private async startScreencast(): Promise<void> {
+    await this.retryThroughHandover(() => this.session.send("Page.startScreencast", SCREENCAST));
+  }
+
+  private async keepScroll(path: string): Promise<string> {
+    const { cssLayoutViewport } = await this.session.send("Page.getLayoutMetrics");
+    const args = [path, cssLayoutViewport.pageX, cssLayoutViewport.pageY, RESTORE_QUIET_MS].map((a) => JSON.stringify(a));
+    const source = `(${restoreScroll})(${args.join()})`;
+    const { identifier } = await this.session.send("Page.addScriptToEvaluateOnNewDocument", { source, worldName: RESTORE_WORLD });
+    return identifier;
+  }
+
+  private forgetScroll(): void {
+    const script = this.kept?.script;
+    this.kept = null;
+    void script?.then((identifier) => {
+      if (identifier !== null) this.session.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }).catch(() => {});
+    });
   }
 
   /**
@@ -145,14 +204,14 @@ export class HtmlPage {
    * nothing marks the end of that: Page.frameNavigated can arrive first. So the command is tried
    * again until Chrome takes it or the page is gone.
    */
-  private async retryThroughHandover(send: () => Promise<unknown>): Promise<void> {
+  private async retryThroughHandover<T>(send: () => Promise<T>): Promise<T | null> {
     for (let wait = RETRY_MS; !this.session.detached; wait = Math.min(2 * wait, RETRY_MAX_MS)) {
       try {
-        await send();
-        return;
+        return await send();
       } catch {
         await sleep(wait);
       }
     }
+    return null;
   }
 }
