@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { realpathSync, statSync, watch } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
 import { resolveGeometry, type CellSize } from "./geometry.ts";
@@ -11,10 +11,10 @@ import { Page, resolveAssets } from "./page.ts";
 import { Pipeline } from "./pipeline.ts";
 import { Scheduler } from "./scheduler.ts";
 import { markdownControls, sanitizeTerminalBlock, Term, type Key } from "./term.ts";
+import { watchFile } from "./watch.ts";
 
 const CELL_QUERY_MS = 200;
 const GRAPHICS_QUERY_TIMEOUT_MS = 200;
-const WATCH_DEBOUNCE_MS = 20;
 const CHROME_CLOSE_TIMEOUT_MS = 1500;
 const UNSUPPORTED_TERMINAL = "run this in a terminal that supports the kitty graphics protocol";
 const USAGE = "usage: mdpx <file.md | file.html | file.htm | file.svg>";
@@ -60,12 +60,12 @@ interface Session {
 interface App {
   key?(k: Key): void;
   resize(cell: CellSize): void;
+  fileChanged(): void;
 }
 
 async function startMarkdown(mdPath: string, session: Session): Promise<App> {
   const { term, cell, chrome } = session;
   const mdDir = dirname(mdPath);
-  const watchTarget = basename(mdPath).normalize("NFC").toLowerCase();
   const assets = resolveAssets();
   const dir = await session.tempDir();
   const page = chrome
@@ -90,17 +90,6 @@ async function startMarkdown(mdPath: string, session: Session): Promise<App> {
     onFatal: (e) => session.shutdown(1, `Chrome failed: ${errorMessage(e)}`),
   });
 
-  let debounce: ReturnType<typeof setTimeout> | undefined;
-  try {
-    watch(mdDir, (_event, changed) => {
-      if (changed !== null && changed.normalize("NFC").toLowerCase() !== watchTarget) return;
-      clearTimeout(debounce);
-      debounce = setTimeout(() => pipeline.dispatch({ type: "fileChanged" }), WATCH_DEBOUNCE_MS);
-    });
-  } catch (e) {
-    return session.shutdown(1, `cannot watch the directory: ${errorMessage(e)}`);
-  }
-
   pipeline.dispatch({ type: "fileChanged" });
   return {
     key: (k) => {
@@ -108,6 +97,7 @@ async function startMarkdown(mdPath: string, session: Session): Promise<App> {
       else if (k.type === "scroll") pipeline.dispatch({ type: "key", delta: k.delta });
     },
     resize: (c) => pipeline.dispatch({ type: "resize", geometry: resolveGeometry(term.size(), c) }),
+    fileChanged: () => pipeline.dispatch({ type: "fileChanged" }),
   };
 }
 
@@ -169,6 +159,11 @@ async function runApp(path: string, html: boolean): Promise<void> {
       isShuttingDown: () => shuttingDown,
       shutdown,
     };
+    try {
+      watchFile(path, () => app?.fileChanged());
+    } catch (e) {
+      return shutdown(1, `cannot watch the directory: ${errorMessage(e)}`);
+    }
     term.enterAltScreen();
     app = html ? startHtml(path, session) : await startMarkdown(path, session);
   } catch (e) {

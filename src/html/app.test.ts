@@ -10,6 +10,7 @@ import { fakePng } from "./test-png.ts";
 
 const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };
+const PATH = "/tmp/out/page.html";
 
 describe("htmlControls", () => {
   afterEach(() => {
@@ -65,6 +66,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
   const opened = new Deferred<ScreencastPage>();
   const resizes: { geometry: FrameGeometry; done: Deferred<void> }[] = [];
   const input: (MouseEvent | KeyEvent)[] = [];
+  const reloads: Deferred<void>[] = [];
   const failures: unknown[] = [];
   let events: PageEvents | null = null;
   let openedAt: FrameGeometry | null = null;
@@ -75,7 +77,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
       writeAndWait: async (s) => void frames.push(s),
     },
     cell: CELL,
-    filename: "page.html",
+    path: PATH,
     frameBytes: null,
     open: (geometry, e) => {
       openedAt = geometry;
@@ -96,6 +98,11 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
     },
     mouse: (event) => void input.push(event),
     key: (event) => void input.push(event),
+    reload: () => {
+      const done = new Deferred<void>();
+      reloads.push(done);
+      return done.promise;
+    },
   };
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const resize = (next: ScreenSize) => {
@@ -116,6 +123,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
     page,
     resizes,
     input,
+    reloads,
     failures,
     settle,
     resize,
@@ -239,6 +247,60 @@ describe("HtmlApp", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test("saves made while the page opens reload it once it has opened", async () => {
+    const t = setup();
+    t.app.fileChanged();
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(0);
+    t.opened.resolve(t.page);
+    await t.settle();
+    expect(t.reloads).toHaveLength(1);
+  });
+
+  test("saves made during a reload reload the page once more after it", async () => {
+    const t = setup();
+    t.opened.resolve(t.page);
+    t.app.fileChanged();
+    await t.settle();
+    t.app.fileChanged();
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(1);
+    t.reloads[0]!.resolve();
+    await t.settle();
+    expect(t.reloads).toHaveLength(2);
+  });
+
+  test("a save waits for a resize in progress", async () => {
+    const t = setup();
+    t.opened.resolve(t.page);
+    t.resize({ cols: 80, rows: 25 });
+    await t.settle();
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(0);
+    t.resizes[0]!.done.resolve();
+    await t.settle();
+    expect(t.reloads).toHaveLength(1);
+  });
+
+  test("a save reloads the page only while it shows the watched file", async () => {
+    const t = setup();
+    t.opened.resolve(t.page);
+    t.events().navigated("file:///tmp/out/next.html");
+    t.app.fileChanged();
+    await t.settle();
+    t.events().navigated("file:///tmp/other/page.html");
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(0);
+    t.events().navigated("file:///tmp/out/page.html?step=2");
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(1);
   });
 
   test("a page that fails to open or resize ends the session", async () => {
