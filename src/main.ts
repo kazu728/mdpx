@@ -6,11 +6,11 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
 import { resolveGeometry, type CellSize } from "./geometry.ts";
-import { htmlKeys, startHtml } from "./html/app.ts";
+import { htmlControls, startHtml } from "./html/app.ts";
 import { Page, resolveAssets } from "./page.ts";
 import { Pipeline } from "./pipeline.ts";
 import { Scheduler } from "./scheduler.ts";
-import { markdownKeys, sanitizeTerminalBlock, Term, type Key } from "./term.ts";
+import { markdownControls, sanitizeTerminalBlock, Term, type Key } from "./term.ts";
 
 const CELL_QUERY_MS = 200;
 const GRAPHICS_QUERY_TIMEOUT_MS = 200;
@@ -121,7 +121,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
     );
   }
 
-  const term = new Term(html ? htmlKeys : markdownKeys);
+  const term = new Term(html ? htmlControls : markdownControls);
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);

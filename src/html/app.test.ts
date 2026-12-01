@@ -1,24 +1,51 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ScreenSize } from "../geometry.ts";
+import { deleteAll } from "../kitty.ts";
 import { Term, type Key } from "../term.ts";
-import { HtmlApp, htmlKeys, type ScreencastPage } from "./app.ts";
+import { HtmlApp, htmlControls, type ScreencastPage } from "./app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "./geometry.ts";
+import type { KeyEvent, MouseEvent } from "./input.ts";
 import type { PageEvents } from "./page.ts";
 import { fakePng } from "./test-png.ts";
 
 const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };
 
-describe("htmlKeys", () => {
-  test("only Ctrl-C quits; letters, Space and arrows stay with the page", () => {
-    const term = new Term(htmlKeys);
+describe("htmlControls", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    Reflect.deleteProperty(process.stdin, "setRawMode");
+  });
+
+  test("only Ctrl-C quits; every other key and mouse report is input for the page", () => {
+    const term = new Term(htmlControls);
     const keys: Key[] = [];
     term.onKey((k) => keys.push(k));
     const feed = (term as unknown as { feed(b: Buffer): void }).feed.bind(term);
-    feed(Buffer.from(`qtgG \x04\x15${ESC}[A${ESC}OB`, "latin1"));
-    expect(keys).toEqual([]);
-    feed(Buffer.from("\x03", "latin1"));
-    expect(keys).toEqual([{ type: "quit" }]);
+    feed(Buffer.from(`qt ${ESC}[A${ESC}[<0;1;2M\x03`));
+    expect(keys).toEqual([
+      { type: "input", input: { type: "char", char: "q" } },
+      { type: "input", input: { type: "char", char: "t" } },
+      { type: "input", input: { type: "char", char: " " } },
+      { type: "input", input: { type: "sequence", params: "", final: "A" } },
+      { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } },
+      { type: "quit" },
+    ]);
+  });
+
+  test("the mouse reports every move in pixels while the page is shown, and alternate scroll stays off", () => {
+    const written: string[] = [];
+    spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    Object.defineProperty(process.stdin, "setRawMode", { value: () => process.stdin, configurable: true });
+    const term = new Term(htmlControls);
+    term.enterAltScreen();
+    expect(written.join("")).toBe(`${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[?1016h${ESC}[?25l${ESC}[2J`);
+    written.length = 0;
+    term.restore();
+    expect(written.join("")).toBe(`${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
   });
 });
 
@@ -37,6 +64,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
   const frames: string[] = [];
   const opened = new Deferred<ScreencastPage>();
   const resizes: { geometry: FrameGeometry; done: Deferred<void> }[] = [];
+  const input: (MouseEvent | KeyEvent)[] = [];
   const failures: unknown[] = [];
   let events: PageEvents | null = null;
   let openedAt: FrameGeometry | null = null;
@@ -66,13 +94,35 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
       resizes.push({ geometry, done });
       return done.promise;
     },
+    mouse: (event) => void input.push(event),
+    key: (event) => void input.push(event),
   };
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const resize = (next: ScreenSize) => {
     state.screen = next;
     app.resize(CELL);
   };
-  return { app, state, writes, frames, opened, page, resizes, failures, settle, resize, events: () => events!, openedAt: () => openedAt! };
+  const type = (s: string) => {
+    const term = new Term(htmlControls);
+    term.onKey((k) => app.key(k));
+    (term as unknown as { feed(b: Buffer): void }).feed(Buffer.from(s));
+  };
+  return {
+    app,
+    state,
+    writes,
+    frames,
+    opened,
+    page,
+    resizes,
+    input,
+    failures,
+    settle,
+    resize,
+    type,
+    events: () => events!,
+    openedAt: () => openedAt!,
+  };
 }
 
 describe("HtmlApp", () => {
@@ -157,6 +207,38 @@ describe("HtmlApp", () => {
     await t.settle();
     expect(t.resizes).toEqual([]);
     expect(t.writes.at(-1)).toStartWith(`${ESC}[33;1H${ESC}[J${ESC}[34;1H${ESC}[7mpage.html`);
+  });
+
+  test("keys and clicks go to the page once it is open, the click in CSS px", async () => {
+    const t = setup();
+    t.type(`a${ESC}[<0;100;60M`);
+    t.opened.resolve(t.page);
+    await t.settle();
+    t.type(`b\r${ESC}[<0;100;60M${ESC}[<0;100;60m`);
+    expect(t.input).toEqual([
+      { type: "keyDown", key: "b", text: "b" },
+      { type: "keyUp", key: "b" },
+      { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+      { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+      { type: "mousePressed", x: 50, y: 30, button: "left", buttons: 1, clickCount: 1 },
+      { type: "mouseMoved", x: 50, y: 30, button: "left", buttons: 1 },
+      { type: "mouseReleased", x: 50, y: 30, button: "left", buttons: 0, clickCount: 1 },
+    ]);
+  });
+
+  test("the wheel scrolls by the cell size of the latest resize", async () => {
+    jest.useFakeTimers();
+    try {
+      const t = setup();
+      t.opened.resolve(t.page);
+      await Promise.resolve();
+      t.app.resize({ cellWpx: 10, cellHpx: 20 });
+      t.type(`${ESC}[<65;10;10M`);
+      jest.advanceTimersByTime(16);
+      expect(t.input).toEqual([{ type: "mouseWheel", x: 5, y: 5, deltaX: 0, deltaY: 10 }]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("a page that fails to open or resize ends the session", async () => {

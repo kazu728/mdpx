@@ -2,18 +2,24 @@ import { basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
-import type { Input, Key, Term } from "../term.ts";
+import type { Controls, Input, Key, Term } from "../term.ts";
 import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
+import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
 const SCALE = 2;
-const KEY_CTRL_C = 0x03;
+const KEY_CTRL_C = "\x03";
+const MOUSE_ANY_MOTION = 1003;
+const MOUSE_SGR = 1006;
+const MOUSE_SGR_PIXELS = 1016;
 
-/** Ctrl-C quits. Every other key is left for the page. */
-export function htmlKeys(input: Input): Key | null {
-  return input.type === "byte" && input.byte === KEY_CTRL_C ? { type: "quit" } : null;
+/** Ctrl-C quits. Everything else, mouse reports included, is input for the page. */
+export function htmlKeys(input: Input): Key {
+  return input.type === "char" && input.char === KEY_CTRL_C ? { type: "quit" } : { type: "input", input };
 }
+
+export const htmlControls: Controls = { modes: [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS], keymap: htmlKeys };
 
 function fileName(url: string): string {
   try {
@@ -30,6 +36,8 @@ function dialogNotice(type: DialogType, message: string): string {
 
 export interface ScreencastPage {
   resize(geometry: FrameGeometry): Promise<void>;
+  mouse(event: MouseEvent): void;
+  key(event: KeyEvent): void;
 }
 
 export interface HtmlAppDeps {
@@ -46,6 +54,8 @@ export class HtmlApp {
   private geometry: FrameGeometry;
   private readonly gate: FrameGate;
   private readonly page: Promise<ScreencastPage>;
+  private ready: ScreencastPage | null = null;
+  private readonly mouse = new Mouse((event) => this.ready?.mouse(event));
   private resizing: Promise<void> = Promise.resolve();
   private resizePending = false;
   private document: string;
@@ -62,7 +72,17 @@ export class HtmlApp {
       navigated: (url) => this.navigated(url),
       dialog: (type, message) => this.notify(dialogNotice(type, message)),
     });
-    this.page.catch((e) => deps.fail(e));
+    this.page.then(
+      (page) => (this.ready = page),
+      (e) => deps.fail(e),
+    );
+  }
+
+  key(k: Key): void {
+    if (k.type !== "input" || !this.ready) return;
+    const mouse = parseMouse(k.input);
+    if (mouse) this.mouse.report(mouse, this.geometry);
+    else for (const event of keyEvents(k.input)) this.ready.key(event);
   }
 
   resize(cell: CellSize): void {

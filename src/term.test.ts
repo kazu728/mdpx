@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { deleteAll } from "./kitty.ts";
-import { sanitizeTerminalBlock, Term, type Key } from "./term.ts";
+import { sanitizeTerminalBlock, Term, type Input, type Key } from "./term.ts";
 
 const ESC = "\x1b";
 
@@ -69,6 +69,25 @@ describe("Term", () => {
       const t = terminal();
       for (const chunk of [ESC, "[", "B"]) t.input(chunk);
       expect(t.keys).toEqual([lines(1)]);
+    });
+
+    test("characters are read whole, also when their bytes arrive in separate reads", () => {
+      const inputs: Input[] = [];
+      const term = new Term({
+        modes: [],
+        keymap: (input) => {
+          inputs.push(input);
+          return null;
+        },
+      });
+      const feed = (term as unknown as { feed(b: Buffer): void }).feed.bind(term);
+      for (const byte of Buffer.from(`é${ESC}[Aあ😀`)) feed(Buffer.of(byte));
+      expect(inputs).toEqual([
+        { type: "char", char: "é" },
+        { type: "sequence", params: "", final: "A" },
+        { type: "char", char: "あ" },
+        { type: "char", char: "😀" },
+      ]);
     });
 
     test("a lone ESC does not swallow the next key", () => {

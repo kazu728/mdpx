@@ -10,6 +10,7 @@ const STATUS_ROWS = 1;
  */
 export interface FrameGeometry {
   readonly screen: ScreenSize;
+  readonly cell: CellSize;
   readonly scale: number;
   readonly cols: number;
   readonly rows: number;
@@ -45,6 +46,7 @@ export function resolveFrameGeometry(
   const widthPx = cols * cell.cellWpx;
   return {
     screen,
+    cell,
     scale,
     cols,
     rows,

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>controls</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  button, input { display: block; margin: 16px; }
+  #slider { width: 400px; }
+  .tall { height: 3000px; }
+</style>
+</head>
+<body>
+<button id="button" onclick="this.dataset.clicks = Number(this.dataset.clicks ?? 0) + 1">click</button>
+<input id="slider" type="range" min="0" max="100" value="0">
+<input id="field" type="text">
+<div class="tall"></div>
+<script>
+  addEventListener("mouseup", () => (document.body.dataset.mouseups = Number(document.body.dataset.mouseups ?? 0) + 1));
+</script>
+</body>
+</html>
