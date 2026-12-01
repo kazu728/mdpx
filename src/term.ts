@@ -6,18 +6,29 @@ import type { ScrollDelta } from "./scheduler.ts";
 const ESC = "\x1b";
 const ALT_ENTER = `${ESC}[?1049h`;
 const ALT_EXIT = `${ESC}[?1049l`;
-const ALT_SCROLL_ENTER = `${ESC}[?1007h`;
-const ALT_SCROLL_EXIT = `${ESC}[?1007l`;
+const ALT_SCROLL = 1007;
+const setMode = (mode: number) => `${ESC}[?${mode}h`;
+const resetMode = (mode: number) => `${ESC}[?${mode}l`;
 const HIDE_CURSOR = `${ESC}[?25l`;
 const SHOW_CURSOR = `${ESC}[?25h`;
 // CSI 2J wipes stored kitty images; only safe before the first transfer. Later frames use CSI 0J.
 const CLEAR_SCREEN = `${ESC}[2J`;
 
-export type Key = { type: "quit" } | { type: "theme" } | { type: "scroll"; delta: ScrollDelta };
+export type Key =
+  | { type: "quit" }
+  | { type: "theme" }
+  | { type: "scroll"; delta: ScrollDelta }
+  | { type: "input"; input: Input };
 
-export type Input = { type: "byte"; byte: number } | { type: "sequence"; params: string; final: string };
+export type Input = { type: "char"; char: string } | { type: "sequence"; params: string; final: string };
 
 export type Keymap = (input: Input) => Key | null;
+
+/** How a viewer takes input: the DEC private modes it sets while on the alternate screen, and its keymap. */
+export interface Controls {
+  modes: readonly number[];
+  keymap: Keymap;
+}
 
 const MAX_CELL_PX = 1000;
 
@@ -99,7 +110,7 @@ export function markdownKeys(input: Input): Key | null {
     if (input.final === "B") return { type: "scroll", delta: { kind: "lines", n: 1 } };
     return null;
   }
-  switch (String.fromCharCode(input.byte)) {
+  switch (input.char) {
     case "q":
     case KEY_CTRL_C:
       return { type: "quit" };
@@ -119,9 +130,12 @@ export function markdownKeys(input: Input): Key | null {
   }
 }
 
+export const markdownControls: Controls = { modes: [ALT_SCROLL], keymap: markdownKeys };
+
 export class Term {
   private alt = false;
   private buffer = Buffer.alloc(0);
+  private readonly decoder = new TextDecoder();
   private resyncTimer: ReturnType<typeof setTimeout> | null = null;
   private keyHandler: ((k: Key) => void) | null = null;
   private resizeHandler: (() => void) | null = null;
@@ -129,7 +143,7 @@ export class Term {
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
-  constructor(private readonly keymap: Keymap = markdownKeys) {}
+  constructor(private readonly controls: Controls = markdownControls) {}
 
   size(): ScreenSize {
     return { cols: process.stdout.columns, rows: process.stdout.rows };
@@ -202,10 +216,11 @@ export class Term {
     let i = 0;
     const buf = this.buffer;
     while (i < buf.length) {
-      const b = buf[i]!;
-      if (b !== ESC_BYTE) {
-        this.input({ type: "byte", byte: b });
-        i += 1;
+      if (buf[i] !== ESC_BYTE) {
+        const end = buf.indexOf(ESC_BYTE, i);
+        const text = buf.subarray(i, end === -1 ? buf.length : end);
+        for (const char of this.decoder.decode(text, { stream: true })) this.input({ type: "char", char });
+        i += text.length;
         continue;
       }
       if (i + 1 >= buf.length) break;
@@ -280,18 +295,19 @@ export class Term {
   }
 
   private input(input: Input): void {
-    const key = this.keymap(input);
+    const key = this.controls.keymap(input);
     if (key) this.keyHandler?.(key);
   }
 
   enterAltScreen(): void {
     this.alt = true;
-    this.write(ALT_ENTER + ALT_SCROLL_ENTER + HIDE_CURSOR + CLEAR_SCREEN);
+    this.write(ALT_ENTER + this.controls.modes.map(setMode).join("") + HIDE_CURSOR + CLEAR_SCREEN);
   }
 
   // Pausing still matters: keys typed while Chrome closes are left for the shell.
   restore(): void {
-    if (this.alt) this.write(deleteAll() + SHOW_CURSOR + ALT_SCROLL_EXIT + ALT_EXIT);
+    const modes = this.controls.modes.toReversed().map(resetMode).join("");
+    if (this.alt) this.write(deleteAll() + SHOW_CURSOR + modes + ALT_EXIT);
     process.stdin.setRawMode(false);
     process.stdin.pause();
   }

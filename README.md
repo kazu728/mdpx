@@ -39,8 +39,10 @@ mdpx <file.svg>
 ```
 
 An HTML page (`.html`, `.htm`) or an SVG opens in Chrome as it is and fills the pane,
-redrawn whenever Chrome repaints it. Navigation away from local files is blocked, and the
-blocked URL is shown in the status line. Press `Ctrl-C` to quit.
+redrawn whenever Chrome repaints it. Clicks, drags, the wheel and typing go to the page; the
+keys it gets are text, Enter, Tab, Backspace, the arrows and Page Up / Page Down. Navigation
+away from local files is blocked, and the blocked URL is shown in the status line. Press
+`Ctrl-C` to quit.
 
 ## Architecture
 

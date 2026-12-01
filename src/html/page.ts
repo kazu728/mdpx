@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { CDPSession, Dialog, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
 import type { FrameGeometry } from "./geometry.ts";
+import type { KeyEvent, MouseEvent } from "./input.ts";
 
 const SCREENCAST = { format: "png" } as const;
 const START_RETRY_MS = 10;
@@ -115,6 +116,14 @@ export class HtmlPage {
     await this.session.send("Page.stopScreencast");
     await this.setViewport(geometry);
     await this.startScreencast();
+  }
+
+  mouse(event: MouseEvent): void {
+    this.session.send("Input.dispatchMouseEvent", event).catch(() => {});
+  }
+
+  key(event: KeyEvent): void {
+    this.session.send("Input.dispatchKeyEvent", event).catch(() => {});
   }
 
   private async setViewport(geometry: FrameGeometry): Promise<void> {

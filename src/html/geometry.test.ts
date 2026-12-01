@@ -6,6 +6,7 @@ describe("resolveFrameGeometry", () => {
   test("the pane measured on 2026-12-01: every row but the status line, at twice the page's CSS px", () => {
     expect(resolveFrameGeometry({ cols: 104, rows: 33 }, { cellWpx: 14, cellHpx: 31 }, 2, null)).toEqual({
       screen: { cols: 104, rows: 33 },
+      cell: { cellWpx: 14, cellHpx: 31 },
       scale: 2,
       cols: 104,
       rows: 32,

@@ -5,14 +5,18 @@ import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
 import { HERDR_FILE_TRANSFER_BYTES } from "../src/geometry.ts";
+import { HtmlApp, htmlControls } from "../src/html/app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
+import { Term } from "../src/term.ts";
 
 const exe = await resolveExecutable();
 
 const SCALE = 2;
 const CELL = { cellWpx: 14, cellHpx: 31 };
-const PANE = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, SCALE, null);
+const SCREEN = { cols: 104, rows: 33 };
+const PANE = resolveFrameGeometry(SCREEN, CELL, SCALE, null);
+const ESC = "\x1b";
 const PNG_IHDR_WIDTH_OFFSET = 16;
 const PNG_IHDR_HEIGHT_OFFSET = 20;
 
@@ -184,6 +188,88 @@ describe.skipIf(!exe)("html page", () => {
     await browserPage.mouse.move(PANE.widthCss / 2, PANE.heightCss / 2);
     await browserPage.mouse.wheel({ deltaY: 600 });
     await until(async () => (await scrollbarRows(browserPage, seen.frames.at(-1)!)) > 0);
+  }, 30000);
+
+  async function terminal(): Promise<(bytes: string) => void> {
+    const app = new HtmlApp({
+      term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
+      cell: CELL,
+      filename: "controls.html",
+      frameBytes: null,
+      open: async () => page,
+      isShuttingDown: () => false,
+      fail: async (e) => {
+        throw e;
+      },
+    });
+    const term = new Term(htmlControls);
+    term.onKey((k) => app.key(k));
+    await new Promise((r) => setTimeout(r, 0));
+    return (bytes) => (term as unknown as { feed(b: Buffer): void }).feed(Buffer.from(bytes));
+  }
+
+  const sgr = (code: number, [x, y]: readonly [number, number], final = "M") =>
+    `${ESC}[<${code};${Math.round(x * SCALE)};${Math.round(y * SCALE)}${final}`;
+  const PRESS = 0;
+  const DRAG = 32;
+  const MOVE = 35;
+  const WHEEL_DOWN = 65;
+
+  async function box(selector: string): Promise<{ left: number; right: number; middle: number; center: [number, number] }> {
+    const { left, right, top, bottom } = await browserPage.$eval(selector, (el) => el.getBoundingClientRect().toJSON());
+    const middle = (top + bottom) / 2;
+    return { left, right, middle, center: [(left + right) / 2, middle] };
+  }
+
+  const value = (selector: string, key: string) =>
+    browserPage.$eval(selector, (el, k) => (el as unknown as Record<string, unknown>)[k], key);
+  const data = (selector: string, key: string) => browserPage.$eval(selector, (el, k) => (el as HTMLElement).dataset[k], key);
+
+  test("a click on a button reaches it", async () => {
+    await show("controls.html", PANE);
+    const send = await terminal();
+    const { center } = await box("#button");
+    send(sgr(MOVE, center) + sgr(PRESS, center) + sgr(PRESS, center, "m"));
+    await until(async () => (await data("#button", "clicks")) === "1");
+  }, 30000);
+
+  test("a slider follows a drag, and a drag released outside the pane ends where it left", async () => {
+    await show("controls.html", PANE);
+    const send = await terminal();
+    const { left, right, middle } = await box("#slider");
+    const along = (f: number): [number, number] => [left + f * (right - left), middle];
+
+    send(sgr(PRESS, along(0.02)));
+    for (let f = 0.1; f <= 0.5; f += 0.1) send(sgr(DRAG, along(f)));
+    send(sgr(PRESS, along(0.5), "m"));
+    await until(async () => (await data("body", "mouseups")) === "1");
+    expect(Number(await value("#slider", "value"))).toBeWithin(45, 56);
+
+    send(sgr(PRESS, along(0.5)));
+    for (let f = 0.6; f <= 1.2; f += 0.1) send(sgr(DRAG, along(f)));
+    send(sgr(MOVE, [left, middle + 200]));
+    await until(async () => (await data("body", "mouseups")) === "2");
+    expect(await value("#slider", "value")).toBe("100");
+    for (let f = 1; f >= 0; f -= 0.25) send(sgr(MOVE, along(f)));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await value("#slider", "value")).toBe("100");
+    expect(await data("body", "mouseups")).toBe("2");
+  }, 30000);
+
+  test("the wheel scrolls the page one cell per report", async () => {
+    await show("controls.html", PANE);
+    const send = await terminal();
+    send(sgr(WHEEL_DOWN, [300, 300]).repeat(6));
+    await until(async () => (await browserPage.evaluate(() => scrollY)) === 6 * (CELL.cellHpx / SCALE));
+  }, 30000);
+
+  test("text typed into a field lands there, edited by Backspace and the arrows", async () => {
+    await show("controls.html", PANE);
+    const send = await terminal();
+    const { center } = await box("#field");
+    send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
+    send("héllo\x7f!" + `${ESC}[D` + "x" + `${ESC}[C` + " あ😀");
+    await until(async () => (await value("#field", "value")) === "héllx! あ😀");
   }, 30000);
 
   test("closing Chrome deletes its temporary profile once Chrome has exited", async () => {
