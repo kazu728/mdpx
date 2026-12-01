@@ -61,11 +61,11 @@ describe("frameEscape", () => {
 
 describe("statusEscape", () => {
   test("fills the last row with the file name and notice, cut to the width and with control characters defused", () => {
-    const escape = statusEscape(SMALLER, "page.html  blocked https://example.com/\x1b[31m");
+    const escape = statusEscape(SMALLER, "page.html  blocked https://example.com/\x1b[31m\u009b2J");
     expect(escape.startsWith(`${ESC}[25;1H${ESC}[7m`)).toBe(true);
     const line = escape.slice(`${ESC}[25;1H${ESC}[7m`.length, -`${ESC}[0m`.length);
     expect(line).toHaveLength(80);
-    expect(line).toStartWith("page.html  blocked https://example.com/?[31m");
+    expect(line).toStartWith("page.html  blocked https://example.com/?[31m?2J");
     expect(line).toEndWith("Ctrl-C:quit");
     const narrow = statusEscape(resolveFrameGeometry({ cols: 12, rows: 5 }, CELL, 2, null), "a-long-file-name.html");
     expect(narrow).toContain(`${ESC}[7ma-long-file-${ESC}[0m`);

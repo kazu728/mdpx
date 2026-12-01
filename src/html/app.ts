@@ -4,7 +4,7 @@ import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
 import type { Input, Key, Term } from "../term.ts";
 import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
-import { HtmlPage, launchOptions, type PageEvents } from "./page.ts";
+import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
 const SCALE = 2;
@@ -21,6 +21,11 @@ function fileName(url: string): string {
   } catch {
     return url;
   }
+}
+
+function dialogNotice(type: DialogType, message: string): string {
+  const text = message.replace(/\s+/g, " ").trim();
+  return text ? `${type}: ${text}` : type;
 }
 
 export interface ScreencastPage {
@@ -55,6 +60,7 @@ export class HtmlApp {
       frame: (png) => this.show(png),
       blocked: (url) => this.notify(`blocked ${url}`),
       navigated: (url) => this.navigated(url),
+      dialog: (type, message) => this.notify(dialogNotice(type, message)),
     });
     this.page.catch((e) => deps.fail(e));
   }

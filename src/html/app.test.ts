@@ -102,6 +102,22 @@ describe("HtmlApp", () => {
     expect(t.writes.at(-1)).toContain("page.html  blocked https://example.com/");
   });
 
+  test("a dialog is named on the status line by its type and its text, on one line and without control characters", () => {
+    const t = setup();
+    t.events().dialog("confirm", `Delete\n\t${ESC}[31mall\u009b2J?\r\n`);
+    const line = t.writes.at(-1)!;
+    expect(line).toContain(`${ESC}[7mpage.html  confirm: Delete ?[31mall?2J? `);
+    expect(line).not.toMatch(/[\t\n\r\u0080-\u009f]|\x1b\[31m/);
+    t.events().dialog("beforeunload", "");
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mpage.html  beforeunload `);
+  });
+
+  test("a long dialog text is cut at the width of the pane", () => {
+    const t = setup({ cols: 30, rows: 33 });
+    t.events().dialog("alert", "x".repeat(100));
+    expect(t.writes.at(-1)).toEndWith(`${ESC}[7mpage.html  alert: ${"x".repeat(12)}${ESC}[0m`);
+  });
+
   test("the status line names the file on display once the page moves to another", () => {
     const t = setup();
     t.events().navigated("file:///tmp/out/next%20step.html");

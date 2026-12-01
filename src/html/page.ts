@@ -1,11 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
+import type { CDPSession, Dialog, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
 import type { FrameGeometry } from "./geometry.ts";
 
 const SCREENCAST = { format: "png" } as const;
 const START_RETRY_MS = 10;
 const START_RETRY_MAX_MS = 1000;
+
+export type DialogType = Protocol.Page.DialogType;
+
+const ACCEPTED_DIALOGS: ReadonlySet<DialogType> = new Set(["alert", "beforeunload"]);
 
 export function launchOptions(scale: number): LaunchOptions {
   return {
@@ -20,6 +24,7 @@ export interface PageEvents {
   frame(pngBase64: string): Promise<void>;
   blocked(url: string): void;
   navigated(url: string): void;
+  dialog(type: DialogType, message: string): void;
 }
 
 const isFile = (url: string) => url.startsWith("file:");
@@ -73,6 +78,12 @@ async function closePopup(browser: CDPSession, targetId: string): Promise<void> 
   await browser.send("Target.closeTarget", { targetId });
 }
 
+function closeDialog(dialog: Dialog, events: PageEvents): void {
+  const reply = ACCEPTED_DIALOGS.has(dialog.type()) ? dialog.accept() : dialog.dismiss();
+  reply.catch(() => {});
+  events.dialog(dialog.type(), dialog.message());
+}
+
 export class HtmlPage {
   private constructor(
     private readonly page: BrowserPage,
@@ -89,6 +100,7 @@ export class HtmlPage {
     session.on("Page.frameNavigated", ({ frame }) => {
       if (!frame.parentId) events.navigated(frame.unreachableUrl ?? frame.url);
     });
+    page.on("dialog", (dialog) => closeDialog(dialog, events));
     await session.send("Page.enable");
     await guardNavigation(page, session, (url) => events.blocked(url));
     await html.setViewport(geometry);

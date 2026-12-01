@@ -6,7 +6,7 @@ import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
 import { HERDR_FILE_TRANSFER_BYTES } from "../src/geometry.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
-import { HtmlPage, launchOptions, type PageEvents } from "../src/html/page.ts";
+import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
 
 const exe = await resolveExecutable();
 
@@ -31,16 +31,24 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 5000):
   }
 }
 
-function recorder(): PageEvents & { frames: string[]; stopped: string[]; visited: string[]; reset(): void } {
+function recorder(): PageEvents & {
+  frames: string[];
+  stopped: string[];
+  visited: string[];
+  dialogs: [DialogType, string][];
+  reset(): void;
+} {
   const seen = {
     frames: [] as string[],
     stopped: [] as string[],
     visited: [] as string[],
+    dialogs: [] as [DialogType, string][],
     frame: async (png: string) => void seen.frames.push(png),
     blocked: (url: string) => void seen.stopped.push(url),
     navigated: (url: string) => void seen.visited.push(url),
+    dialog: (type: DialogType, message: string) => void seen.dialogs.push([type, message]),
     reset() {
-      seen.frames.length = seen.stopped.length = seen.visited.length = 0;
+      seen.frames.length = seen.stopped.length = seen.visited.length = seen.dialogs.length = 0;
     },
   };
   return seen;
@@ -145,6 +153,30 @@ describe.skipIf(!exe)("html page", () => {
     await until(() => browserPage.url() === fixture("page.html"));
     expect(seen.stopped).toEqual([]);
     expect(seen.visited).toEqual([fixture("page.html"), fixture("links.html"), fixture("page.html")]);
+  }, 30000);
+
+  test("dialogs are named and closed at once, confirm and prompt as cancelled, and frames go on after each", async () => {
+    seen.reset();
+    await browserPage.goto(fixture("dialogs.html"));
+    await page.resize(PANE);
+    await until(() => seen.frames.some((f) => fits(f, PANE)));
+    const asked: { selector: string; dialog: [DialogType, string]; answer: unknown; background: string }[] = [
+      { selector: "#alert", dialog: ["alert", "Hello"], answer: undefined, background: "#ffd33d" },
+      { selector: "#confirm", dialog: ["confirm", "Delete?"], answer: false, background: "#2f81f7" },
+      { selector: "#prompt", dialog: ["prompt", "Name?"], answer: null, background: "#cf222e" },
+    ];
+    for (const { selector, answer, background } of asked) {
+      await browserPage.click(selector);
+      expect(await browserPage.evaluate(() => (window as unknown as { answer: unknown }).answer)).toBe(answer);
+      const frames = seen.frames.length;
+      await browserPage.evaluate((color) => (document.body.style.background = color), background);
+      await until(() => seen.frames.length > frames);
+    }
+    expect(seen.dialogs).toEqual([["alert", "Loaded"], ...asked.map((a) => a.dialog)]);
+
+    await browserPage.click("#leave");
+    await until(() => browserPage.url() === fixture("page.html"));
+    expect(seen.dialogs.at(-1)).toEqual(["beforeunload", ""]);
   }, 30000);
 
   test("a long page shows its scrollbar while it scrolls", async () => {
