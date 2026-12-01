@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dialogs</title>
+<style>a, button { display: block; margin: 8px; }</style>
+</head>
+<body>
+<button id="alert" onclick="answer = alert('Hello')">alert</button>
+<button id="confirm" onclick="answer = confirm('Delete?')">confirm</button>
+<button id="prompt" onclick="answer = prompt('Name?', 'mdpx')">prompt</button>
+<a id="leave" href="page.html">leave</a>
+<script>
+  var answer = "none";
+  addEventListener("beforeunload", (event) => event.preventDefault());
+  alert("Loaded");
+</script>
+</body>
+</html>

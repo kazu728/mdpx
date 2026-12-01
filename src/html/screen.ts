@@ -14,6 +14,7 @@ const cursorTo = (row: number, col: number) => `${ESC}[${row};${col}H`;
 const IMAGE_ID = 1;
 const PLACEMENT_ID = 1;
 const QUIT_HINT = "Ctrl-C:quit";
+const C1_CONTROLS = /[\x80-\x9f]/g;
 
 const PNG_IHDR_BASE64_CHARS = 32;
 const PNG_IHDR_WIDTH_OFFSET = 16;
@@ -48,7 +49,7 @@ export function frameEscape(pngBase64: string): string {
 }
 
 export function statusEscape(geometry: FrameGeometry, left: string): string {
-  return cursorTo(geometry.screen.rows, 1) + statusLine(left, QUIT_HINT, geometry.screen.cols);
+  return cursorTo(geometry.screen.rows, 1) + statusLine(left.replace(C1_CONTROLS, "?"), QUIT_HINT, geometry.screen.cols);
 }
 
 export function resizeEscape(geometry: FrameGeometry, imageKept: boolean): string {
