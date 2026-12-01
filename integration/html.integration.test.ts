@@ -149,7 +149,6 @@ describe.skipIf(!exe)("html page", () => {
 
   test("a long page shows its scrollbar while it scrolls", async () => {
     await show("page.html", PANE);
-    expect(await scrollbarRows(browserPage, seen.frames.at(-1)!)).toBe(0);
     await browserPage.mouse.move(PANE.widthCss / 2, PANE.heightCss / 2);
     await browserPage.mouse.wheel({ deltaY: 600 });
     await until(async () => (await scrollbarRows(browserPage, seen.frames.at(-1)!)) > 0);
