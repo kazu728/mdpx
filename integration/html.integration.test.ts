@@ -1,0 +1,166 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Page as BrowserPage } from "puppeteer-core";
+import { Chrome, resolveExecutable } from "../src/chrome.ts";
+import { HERDR_FILE_TRANSFER_BYTES } from "../src/geometry.ts";
+import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
+import { HtmlPage, launchOptions, type PageEvents } from "../src/html/page.ts";
+
+const exe = await resolveExecutable();
+
+const SCALE = 2;
+const CELL = { cellWpx: 14, cellHpx: 31 };
+const PANE = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, SCALE, null);
+const PNG_IHDR_WIDTH_OFFSET = 16;
+const PNG_IHDR_HEIGHT_OFFSET = 20;
+
+const fixture = (name: string) => pathToFileURL(resolve(import.meta.dir, "fixtures", name)).href;
+
+function fits(png: string, g: FrameGeometry): boolean {
+  const data = Buffer.from(png, "base64");
+  return data.readUInt32BE(PNG_IHDR_WIDTH_OFFSET) === g.widthPx && data.readUInt32BE(PNG_IHDR_HEIGHT_OFFSET) === g.heightPx;
+}
+
+async function until(check: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
+  const end = performance.now() + timeoutMs;
+  while (!(await check())) {
+    if (performance.now() > end) throw new Error(`timed out after ${timeoutMs}ms`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+function recorder(): PageEvents & { frames: string[]; stopped: string[]; visited: string[]; reset(): void } {
+  const seen = {
+    frames: [] as string[],
+    stopped: [] as string[],
+    visited: [] as string[],
+    frame: async (png: string) => void seen.frames.push(png),
+    blocked: (url: string) => void seen.stopped.push(url),
+    navigated: (url: string) => void seen.visited.push(url),
+    reset() {
+      seen.frames.length = seen.stopped.length = seen.visited.length = 0;
+    },
+  };
+  return seen;
+}
+
+function scrollbarRows(browserPage: BrowserPage, png: string): Promise<number> {
+  return browserPage.evaluate(async (data: string) => {
+    const img = new Image();
+    img.src = "data:image/png;base64," + data;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const edge = ctx.getImageData(img.width - 8, 0, 1, img.height).data;
+    const middle = ctx.getImageData(img.width >> 1, 0, 1, img.height).data;
+    let rows = 0;
+    for (let i = 0; i < edge.length; i += 4) {
+      const d = Math.abs(edge[i]! - middle[i]!) + Math.abs(edge[i + 1]! - middle[i + 1]!) + Math.abs(edge[i + 2]! - middle[i + 2]!);
+      if (d > 60) rows++;
+    }
+    return rows;
+  }, png);
+}
+
+// One Chrome for the whole file: under Bun, launching Chrome over a pipe now and then hangs.
+describe.skipIf(!exe)("html page", () => {
+  const seen = recorder();
+  let chrome: Chrome;
+  let browserPage: BrowserPage;
+  let page: HtmlPage;
+
+  beforeAll(async () => {
+    chrome = new Chrome(exe!);
+    browserPage = await chrome.launch(launchOptions(SCALE));
+    page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, seen);
+  }, 30000);
+
+  afterAll(async () => {
+    await chrome?.close();
+  });
+
+  async function show(name: string, g: FrameGeometry): Promise<void> {
+    await browserPage.goto(fixture(name));
+    seen.reset();
+    await page.resize(g);
+    await until(() => seen.frames.some((f) => fits(f, g)));
+  }
+
+  test("an HTML page is laid out at the image's CSS size and streams frames of the image's size, also after a resize", async () => {
+    await until(() => seen.frames.some((f) => fits(f, PANE)));
+    expect(await browserPage.evaluate(() => [devicePixelRatio, innerWidth, innerHeight])).toEqual([
+      SCALE,
+      PANE.widthCss,
+      PANE.heightCss,
+    ]);
+    const settled = seen.frames.length;
+    await browserPage.evaluate(() => scrollBy(0, 400));
+    await until(() => seen.frames.length > settled);
+    expect(seen.frames.slice(settled).every((f) => fits(f, PANE))).toBe(true);
+
+    // Right after a resize Chrome sometimes sends one frame of neither size first; the screen drops it.
+    const smaller = resolveFrameGeometry({ cols: 80, rows: 25 }, CELL, SCALE, null);
+    await page.resize(smaller);
+    await until(() => fits(seen.frames.at(-1)!, smaller));
+  }, 30000);
+
+  test("an SVG fills the image of a wide Herdr pane narrowed to the file transfer limit", async () => {
+    const wide = resolveFrameGeometry({ cols: 400, rows: 80 }, CELL, SCALE, HERDR_FILE_TRANSFER_BYTES);
+    await show("figure.svg", wide);
+    expect(await browserPage.evaluate(() => document.documentElement.localName)).toBe("svg");
+  }, 30000);
+
+  test("links, location changes and new windows that leave file: are stopped and named, and the page stays", async () => {
+    await show("links.html", PANE);
+    const attempts = [
+      ["#link", "https://example.com/link"],
+      ["#assign", "https://example.com/assign"],
+      ["#open", "https://example.com/open"],
+      ["#tab", "https://example.com/tab"],
+    ] as const;
+    for (const [selector, url] of attempts) {
+      await browserPage.click(selector);
+      await until(() => seen.stopped.includes(url));
+    }
+    await until(async () => (await browserPage.browser().pages()).length === 1);
+    expect(seen.stopped).toEqual(attempts.map(([, url]) => url));
+    expect(await browserPage.evaluate(() => location.href)).toBe(fixture("links.html"));
+    const frames = seen.frames.length;
+    await browserPage.evaluate(() => (document.body.style.background = "#ffd33d"));
+    await until(() => seen.frames.length > frames);
+  }, 30000);
+
+  test("a file: link opens in the page, also when it asks for a new window", async () => {
+    await show("links.html", PANE);
+    await browserPage.click("#local-tab");
+    await until(() => browserPage.url() === fixture("page.html"));
+    await until(async () => (await browserPage.browser().pages()).length === 1);
+    await browserPage.goto(fixture("links.html"));
+    await browserPage.click("#local");
+    await until(() => browserPage.url() === fixture("page.html"));
+    expect(seen.stopped).toEqual([]);
+    expect(seen.visited).toEqual([fixture("page.html"), fixture("links.html"), fixture("page.html")]);
+  }, 30000);
+
+  test("a long page shows its scrollbar while it scrolls", async () => {
+    await show("page.html", PANE);
+    expect(await scrollbarRows(browserPage, seen.frames.at(-1)!)).toBe(0);
+    await browserPage.mouse.move(PANE.widthCss / 2, PANE.heightCss / 2);
+    await browserPage.mouse.wheel({ deltaY: 600 });
+    await until(async () => (await scrollbarRows(browserPage, seen.frames.at(-1)!)) > 0);
+  }, 30000);
+
+  test("closing Chrome deletes its temporary profile once Chrome has exited", async () => {
+    const process = browserPage.browser().process()!;
+    const profile = process.spawnargs.find((a) => a.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    expect(existsSync(profile)).toBe(true);
+    await chrome.close();
+    expect(process.exitCode !== null || process.signalCode !== null).toBe(true);
+    expect(existsSync(profile)).toBe(false);
+  }, 30000);
+});

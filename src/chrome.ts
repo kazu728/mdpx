@@ -49,15 +49,22 @@ function isSnap(executable: string): boolean {
   return text.startsWith("#!") && text.includes("/snap/bin/");
 }
 
+export interface LaunchOptions {
+  args?: readonly string[];
+  ignoreDefaultArgs?: readonly string[];
+}
+
 export class Chrome {
   private browser: Browser | null = null;
 
-  constructor(private readonly executablePath: string) {}
+  constructor(readonly executablePath: string) {}
 
-  async launch(): Promise<Page> {
+  async launch(options: LaunchOptions = {}): Promise<Page> {
     // No --allow-file-access-from-files: body scripts could read local files over XHR.
     this.browser = await puppeteer.launch({
       executablePath: this.executablePath,
+      args: [...(options.args ?? [])],
+      ignoreDefaultArgs: [...(options.ignoreDefaultArgs ?? [])],
       // pipe:true avoids an unauthenticated CDP port on 127.0.0.1 for the whole session.
       pipe: true,
       // Shutdown is funnelled through main; puppeteer handlers would exit(130) or orphan us.

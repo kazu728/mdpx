@@ -1,7 +1,7 @@
-import stringWidth from "string-width";
 import { FULL_SCALE, GUTTER_COLS } from "./geometry.ts";
 import { deletePlacement, place } from "./kitty.ts";
 import { cropOf, visiblePlacements } from "./layout.ts";
+import { statusLine } from "./term.ts";
 import { PAGE_BACKGROUND } from "./theme.ts";
 import type { ViewState } from "./scheduler.ts";
 
@@ -13,7 +13,6 @@ const HOME = `${ESC}[H`;
 const ERASE_BELOW = `${ESC}[J`;
 const RESET = `${ESC}[0m`;
 const cursorTo = (row: number, col: number) => `${ESC}[${row};${col}H`;
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const MARK = "▎";
 const MARK_COLOR = "#2f81f7";
@@ -31,10 +30,6 @@ function background(hex: string): string {
 function foreground(hex: string): string {
   const n = Number.parseInt(hex.slice(1), 16);
   return `${ESC}[38;2;${(n >> 16) & 0xff};${(n >> 8) & 0xff};${n & 0xff}m`;
-}
-
-function sanitizeTerminalLine(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f]/g, "?");
 }
 
 export function renderFrame(
@@ -105,35 +100,12 @@ function statusText(view: ViewState): string {
 function statusBar(view: ViewState, filename: string): string {
   const { geometry } = view;
   const left = [
-    sanitizeTerminalLine(filename),
+    filename,
     view.follow ? "follow" : "",
     statusText(view),
     geometry.raster.renderScale < FULL_SCALE ? "low-res" : "",
   ]
     .filter(Boolean)
     .join("  ");
-  const right = "q:quit";
-  const cols = geometry.cols;
-  const { text, displayWidth: leftW } = truncateToDisplayWidth(left, cols);
-  const rightW = stringWidth(right);
-  const line =
-    leftW + 1 + rightW <= cols
-      ? text + " ".repeat(cols - leftW - rightW) + right
-      : text + " ".repeat(cols - leftW);
-  return `${ESC}[7m${line}${ESC}[0m`;
-}
-
-function truncateToDisplayWidth(
-  text: string,
-  maxDisplayWidth: number,
-): { text: string; displayWidth: number } {
-  let truncatedText = "";
-  let displayWidth = 0;
-  for (const { segment } of graphemes.segment(text)) {
-    const segmentWidth = stringWidth(segment);
-    if (displayWidth + segmentWidth > maxDisplayWidth) break;
-    truncatedText += segment;
-    displayWidth += segmentWidth;
-  }
-  return { text: truncatedText, displayWidth };
+  return statusLine(left, "q:quit", geometry.cols);
 }
