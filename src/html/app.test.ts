@@ -2,6 +2,7 @@ import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ScreenSize } from "../geometry.ts";
 import { deleteAll } from "../kitty.ts";
 import { Term, type Key } from "../term.ts";
+import type { Theme } from "../theme.ts";
 import { HtmlApp, htmlControls, type ScreencastPage } from "./app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
@@ -18,7 +19,7 @@ describe("htmlControls", () => {
     Reflect.deleteProperty(process.stdin, "setRawMode");
   });
 
-  test("only Ctrl-C quits; every other key and mouse report is input for the page", () => {
+  test("Ctrl-C quits and t is the theme key; every other key and mouse report is input for the page", () => {
     const term = new Term(htmlControls);
     const keys: Key[] = [];
     term.onKey((k) => keys.push(k));
@@ -26,7 +27,7 @@ describe("htmlControls", () => {
     feed(Buffer.from(`qt ${ESC}[A${ESC}[<0;1;2M\x03`));
     expect(keys).toEqual([
       { type: "input", input: { type: "char", char: "q" } },
-      { type: "input", input: { type: "char", char: "t" } },
+      { type: "theme" },
       { type: "input", input: { type: "char", char: " " } },
       { type: "input", input: { type: "sequence", params: "", final: "A" } },
       { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } },
@@ -65,11 +66,13 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
   const frames: string[] = [];
   const opened = new Deferred<ScreencastPage>();
   const resizes: { geometry: FrameGeometry; done: Deferred<void> }[] = [];
-  const input: (MouseEvent | KeyEvent)[] = [];
+  const input: (MouseEvent | KeyEvent | Theme)[] = [];
   const reloads: Deferred<void>[] = [];
   const failures: unknown[] = [];
+  const answers: Deferred<boolean>[] = [];
   let events: PageEvents | null = null;
   let openedAt: FrameGeometry | null = null;
+  let openedTheme: Theme | null = null;
   const app = new HtmlApp({
     term: {
       size: () => state.screen,
@@ -79,8 +82,9 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
     cell: CELL,
     path: PATH,
     frameBytes: null,
-    open: (geometry, e) => {
+    open: (geometry, theme, e) => {
       openedAt = geometry;
+      openedTheme = theme;
       events = e;
       return opened.promise;
     },
@@ -96,8 +100,14 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
       resizes.push({ geometry, done });
       return done.promise;
     },
-    mouse: (event) => void input.push(event),
-    key: (event) => void input.push(event),
+    setTheme: async (theme) => void input.push(theme),
+    takesText: () => {
+      const answer = new Deferred<boolean>();
+      answers.push(answer);
+      return answer.promise;
+    },
+    mouse: async (event) => void input.push(event),
+    key: async (event) => void input.push(event),
     reload: () => {
       const done = new Deferred<void>();
       reloads.push(done);
@@ -125,11 +135,13 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
     input,
     reloads,
     failures,
+    answers,
     settle,
     resize,
     type,
     events: () => events!,
     openedAt: () => openedAt!,
+    openedTheme: () => openedTheme!,
   };
 }
 
@@ -231,6 +243,50 @@ describe("HtmlApp", () => {
       { type: "mousePressed", x: 50, y: 30, button: "left", buttons: 1, clickCount: 1 },
       { type: "mouseMoved", x: 50, y: 30, button: "left", buttons: 1 },
       { type: "mouseReleased", x: 50, y: 30, button: "left", buttons: 0, clickCount: 1 },
+    ]);
+  });
+
+  test("t switches the page's color scheme from light, but is typed while the page takes text", async () => {
+    const t = setup();
+    expect(t.openedTheme()).toBe("light");
+    t.opened.resolve(t.page);
+    await t.settle();
+    for (const takesText of [false, true, false]) {
+      t.type("t");
+      await t.settle();
+      t.answers.at(-1)!.resolve(takesText);
+      await t.settle();
+    }
+    expect(t.input).toEqual([
+      "dark",
+      { type: "keyDown", key: "t", text: "t" },
+      { type: "keyUp", key: "t" },
+      "light",
+    ]);
+  });
+
+  test("t asks once the input before it has landed, and the input after it waits for the answer", async () => {
+    const t = setup();
+    t.opened.resolve(t.page);
+    await t.settle();
+    const landed = new Deferred<void>();
+    const key = t.page.key;
+    t.page.key = (event) => (event.type === "keyUp" ? landed.promise : key(event));
+    t.type(`a${ESC}[<0;100;60M`);
+    t.type(`t${ESC}[<0;100;60mb`);
+    expect(t.input.map((e) => (typeof e === "string" ? e : e.type))).toEqual(["keyDown", "mousePressed"]);
+    await t.settle();
+    expect(t.answers).toEqual([]);
+    landed.resolve();
+    await t.settle();
+    expect(t.answers).toHaveLength(1);
+    t.answers[0]!.resolve(false);
+    await t.settle();
+    expect(t.input.slice(2)).toEqual([
+      "dark",
+      { type: "mouseMoved", x: 50, y: 30, button: "left", buttons: 1 },
+      { type: "mouseReleased", x: 50, y: 30, button: "left", buttons: 0, clickCount: 1 },
+      { type: "keyDown", key: "b", text: "b" },
     ]);
   });
 

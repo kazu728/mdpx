@@ -8,6 +8,9 @@
   button, input { display: block; margin: 16px; }
   #slider { width: 400px; }
   .tall { height: 3000px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0d1117; color: #e6edf3; }
+  }
 </style>
 </head>
 <body>
@@ -17,6 +20,7 @@
 <div class="tall"></div>
 <script>
   addEventListener("mouseup", () => (document.body.dataset.mouseups = Number(document.body.dataset.mouseups ?? 0) + 1));
+  addEventListener("keydown", (e) => (document.body.dataset.keys = (document.body.dataset.keys ?? "") + e.key));
 </script>
 </body>
 </html>

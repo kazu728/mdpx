@@ -3,20 +3,27 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
 import type { Controls, Input, Key, Term } from "../term.ts";
+import type { Theme } from "../theme.ts";
 import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
-import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
+import { InputQueue, keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
 const SCALE = 2;
 const KEY_CTRL_C = "\x03";
+const THEME_KEY = { type: "char", char: "t" } as const satisfies Input;
 const MOUSE_ANY_MOTION = 1003;
 const MOUSE_SGR = 1006;
 const MOUSE_SGR_PIXELS = 1016;
 
-/** Ctrl-C quits. Everything else, mouse reports included, is input for the page. */
+/**
+ * Ctrl-C quits and `t` switches the theme, though `t` is typed while the page takes text.
+ * Everything else, mouse reports included, is input for the page.
+ */
 export function htmlKeys(input: Input): Key {
-  return input.type === "char" && input.char === KEY_CTRL_C ? { type: "quit" } : { type: "input", input };
+  if (input.type === "char" && input.char === KEY_CTRL_C) return { type: "quit" };
+  if (input.type === "char" && input.char === THEME_KEY.char) return { type: "theme" };
+  return { type: "input", input };
 }
 
 export const htmlControls: Controls = { modes: [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS], keymap: htmlKeys };
@@ -36,8 +43,10 @@ function dialogNotice(type: DialogType, message: string): string {
 
 export interface ScreencastPage {
   resize(geometry: FrameGeometry): Promise<void>;
-  mouse(event: MouseEvent): void;
-  key(event: KeyEvent): void;
+  setTheme(theme: Theme): Promise<void>;
+  takesText(): Promise<boolean>;
+  mouse(event: MouseEvent): Promise<void>;
+  key(event: KeyEvent): Promise<void>;
   reload(): Promise<void>;
 }
 
@@ -46,7 +55,7 @@ export interface HtmlAppDeps {
   cell: CellSize;
   path: string;
   frameBytes: number | null;
-  open(geometry: FrameGeometry, events: PageEvents): Promise<ScreencastPage>;
+  open(geometry: FrameGeometry, theme: Theme, events: PageEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
   fail(error: unknown): Promise<never>;
 }
@@ -56,7 +65,9 @@ export class HtmlApp {
   private readonly gate: FrameGate;
   private readonly page: Promise<ScreencastPage>;
   private ready: ScreencastPage | null = null;
-  private readonly mouse = new Mouse((event) => this.ready?.mouse(event));
+  private readonly input = new InputQueue();
+  private readonly mouse = new Mouse((event) => this.input.send(() => this.ready?.mouse(event)));
+  private theme: Theme = "light";
   private pageWork: Promise<void> = Promise.resolve();
   private resizePending = false;
   private reloadPending = false;
@@ -69,7 +80,7 @@ export class HtmlApp {
     this.geometry = this.measure(deps.cell);
     this.gate = new FrameGate(this.geometry);
     this.write(this.status());
-    this.page = deps.open(this.geometry, {
+    this.page = deps.open(this.geometry, this.theme, {
       frame: (png) => this.show(png),
       blocked: (url) => this.notify(`blocked ${url}`),
       navigated: (url) => this.navigated(url),
@@ -82,10 +93,13 @@ export class HtmlApp {
   }
 
   key(k: Key): void {
-    if (k.type !== "input" || !this.ready) return;
+    const page = this.ready;
+    if (!page) return;
+    if (k.type === "theme") return this.input.barrier(() => this.themeKey(page));
+    if (k.type !== "input") return;
     const mouse = parseMouse(k.input);
     if (mouse) this.mouse.report(mouse, this.geometry);
-    else for (const event of keyEvents(k.input)) this.ready.key(event);
+    else for (const event of keyEvents(k.input)) this.input.send(() => page.key(event));
   }
 
   resize(cell: CellSize): void {
@@ -120,6 +134,15 @@ export class HtmlApp {
         await this.deps.fail(e);
       }
     });
+  }
+
+  private async themeKey(page: ScreencastPage): Promise<void> {
+    if (await page.takesText()) {
+      for (const event of keyEvents(THEME_KEY)) await page.key(event);
+      return;
+    }
+    this.theme = this.theme === "light" ? "dark" : "light";
+    await page.setTheme(this.theme).catch((e) => this.deps.fail(e));
   }
 
   private async show(pngBase64: string): Promise<void> {
@@ -170,12 +193,12 @@ export function startHtml(path: string, session: HtmlSession): HtmlApp {
     path,
     frameBytes: detectFileTransferBytes(),
     isShuttingDown: session.isShuttingDown,
-    async open(geometry, events) {
+    async open(geometry, theme, events) {
       const browserPage = await chrome
         .launch(launchOptions(SCALE))
         .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorMessage(e)}`));
       browserPage.browser().once("disconnected", () => void session.shutdown(1, "Chrome exited"));
-      return HtmlPage.open(browserPage, pathToFileURL(path).href, geometry, events);
+      return HtmlPage.open(browserPage, pathToFileURL(path).href, geometry, theme, events);
     },
     fail: (e) => session.shutdown(1, `Chrome failed: ${errorMessage(e)}`),
   });

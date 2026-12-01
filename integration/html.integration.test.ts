@@ -132,7 +132,7 @@ describe.skipIf(!exe)("html page", () => {
   beforeAll(async () => {
     chrome = new Chrome(exe!);
     browserPage = await chrome.launch(launchOptions(SCALE));
-    page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, seen);
+    page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, "light", seen);
   }, 30000);
 
   afterAll(async () => {
@@ -142,6 +142,7 @@ describe.skipIf(!exe)("html page", () => {
   async function show(url: string, g: FrameGeometry): Promise<void> {
     await browserPage.goto(url);
     seen.reset();
+    await page.setTheme("light");
     await page.resize(g);
     await until(() => seen.frames.some((f) => fits(f, g)));
   }
@@ -315,6 +316,62 @@ describe.skipIf(!exe)("html page", () => {
     await until(async () => (await value("#field", "value")) === "héllx! あ😀");
   }, 30000);
 
+  const DARK: Rgb = [13, 17, 23];
+  const LIGHT: Rgb = [255, 255, 255];
+  const dark = () => browserPage.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  const background = (png: string) => colorAt(browserPage, png, PANE.widthPx >> 1, PANE.heightPx - 20);
+
+  test("t switches prefers-color-scheme and the frame with it while nothing takes text, and never reaches the page", async () => {
+    await show(fixture("controls.html"), PANE);
+    const send = await terminal();
+    const keys = async (last: string) => {
+      await until(async () => (await data("body", "keys"))?.endsWith(last) ?? false);
+      return data("body", "keys");
+    };
+
+    send("t");
+    await until(async () => near(await background(seen.frames.at(-1)!), DARK));
+    expect(await dark()).toBe(true);
+    send("x");
+    expect(await keys("x")).toBe("x");
+
+    send("t");
+    await until(async () => near(await background(seen.frames.at(-1)!), LIGHT));
+    expect(await dark()).toBe(false);
+    send("y");
+    expect(await keys("y")).toBe("xy");
+  }, 30000);
+
+  test("t is typed into a field that has focus, also right after the click that gave it, and the theme stays", async () => {
+    await show(fixture("controls.html"), PANE);
+    const send = await terminal();
+    const { center } = await box("#field");
+    send(sgr(PRESS, center) + sgr(PRESS, center, "m") + "t");
+    await until(async () => (await value("#field", "value")) === "t");
+    expect(await data("body", "keys")).toBe("t");
+    expect(await dark()).toBe(false);
+  }, 30000);
+
+  test("a field in a frame takes t while the frame has focus, and t switches the theme once the focus leaves", async () => {
+    await show(fixture("framed.html"), PANE);
+    const send = await terminal();
+    const frame = browserPage.frames().find((f) => f.url() === fixture("controls.html"))!;
+    const offset = await browserPage.$eval("iframe", (el) => [el.getBoundingClientRect().left, el.getBoundingClientRect().top]);
+    const field = await frame.$eval("#field", (el) => el.getBoundingClientRect().toJSON());
+    const center: [number, number] = [offset[0]! + (field.left + field.right) / 2, offset[1]! + (field.top + field.bottom) / 2];
+    const outside: [number, number] = [PANE.widthCss / 2, PANE.heightCss - 10];
+
+    send(sgr(PRESS, center) + sgr(PRESS, center, "m") + "t");
+    await until(async () => (await frame.$eval("#field", (el) => (el as HTMLInputElement).value)) === "t");
+    expect(await dark()).toBe(false);
+
+    send(sgr(PRESS, outside) + sgr(PRESS, outside, "m") + "t");
+    await until(dark);
+    send("t");
+    await until(async () => !(await dark()));
+    expect(await frame.$eval("#field", (el) => (el as HTMLInputElement).value)).toBe("t");
+  }, 30000);
+
   describe("on save", () => {
     let dir: string;
 
@@ -382,6 +439,23 @@ describe.skipIf(!exe)("html page", () => {
         writeFileSync(join(dir, "style.css"), "p { color: blue }");
         await quiet();
         expect(seen.visited).toHaveLength(visits);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("a page switched to dark stays dark when a save reloads it", async () => {
+      const themed = (c: Rgb) =>
+        `<!doctype html><style>body { margin: 0 } @media (prefers-color-scheme: dark) { body { background: rgb(${DARK.join()}) } }</style><div style="height: 100px; background: rgb(${c.join()})"></div>`;
+      const file = await openWatched("themed.html", themed(before));
+      try {
+        const send = await terminal();
+        send("t");
+        await until(async () => near(await background(seen.frames.at(-1)!), DARK));
+        writeFileSync(file.path, themed(after));
+        await until(async () => near(await topLeft(seen.frames.at(-1)!), after));
+        await until(async () => near(await background(seen.frames.at(-1)!), DARK));
+        await until(() => dark().catch(() => false));
       } finally {
         await file.close();
       }
