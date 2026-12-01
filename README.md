@@ -33,6 +33,15 @@ mdpx <file.md>
 Blocks that changed in the last save are marked in the left column for a moment,
 and text added above the view does not move what you are reading.
 
+```sh
+mdpx <file.html>
+mdpx <file.svg>
+```
+
+An HTML page (`.html`, `.htm`) or an SVG opens in Chrome as it is and fills the pane,
+redrawn whenever Chrome repaints it. Navigation away from local files is blocked, and the
+blocked URL is shown in the status line. Press `Ctrl-C` to quit.
+
 ## Architecture
 
 Markdown is compiled to HTML one top-level block at a time, and each block is keyed by

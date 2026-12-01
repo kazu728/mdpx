@@ -87,12 +87,23 @@ const HERDR_RELAY: GraphicsLimits = {
   storageBytes: 64 * 1024 * 1024,
 };
 
+/** Herdr hands a local terminal an image through a file only up to this size, decoded to RGBA. */
+export const HERDR_FILE_TRANSFER_BYTES = 16 * 1024 * 1024;
+
 // 320MB is the kitty protocol quota (decoded pixels, not PNG bytes).
 const DIRECT: GraphicsLimits = { frameBytes: null, storageBytes: 320_000_000 };
 
-export function detectGraphicsLimits(env: NodeJS.ProcessEnv = process.env): GraphicsLimits {
+function insideHerdr(env: NodeJS.ProcessEnv): boolean {
   const v = env.HERDR_ENV;
-  return v !== undefined && v !== "" && v !== "0" ? HERDR_RELAY : DIRECT;
+  return v !== undefined && v !== "" && v !== "0";
+}
+
+export function detectGraphicsLimits(env: NodeJS.ProcessEnv = process.env): GraphicsLimits {
+  return insideHerdr(env) ? HERDR_RELAY : DIRECT;
+}
+
+export function detectFileTransferBytes(env: NodeJS.ProcessEnv = process.env): number | null {
+  return insideHerdr(env) ? HERDR_FILE_TRANSFER_BYTES : null;
 }
 
 interface Plan {

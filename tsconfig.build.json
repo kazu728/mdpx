@@ -8,5 +8,5 @@
     "rewriteRelativeImportExtensions": true
   },
   "include": ["src"],
-  "exclude": ["src/**/*.test.ts", "src/test-geometry.ts"]
+  "exclude": ["src/**/*.test.ts", "src/test-geometry.ts", "src/html/test-png.ts"]
 }

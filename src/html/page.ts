@@ -1,0 +1,128 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
+import type { LaunchOptions } from "../chrome.ts";
+import type { FrameGeometry } from "./geometry.ts";
+
+const SCREENCAST = { format: "png" } as const;
+const START_RETRY_MS = 10;
+const START_RETRY_MAX_MS = 1000;
+
+export function launchOptions(scale: number): LaunchOptions {
+  return {
+    // Emulating the scale instead would make the screencast send frames at 1x.
+    args: [`--force-device-scale-factor=${scale}`],
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  };
+}
+
+export interface PageEvents {
+  /** Chrome holds back the next frame until the returned promise settles. */
+  frame(pngBase64: string): Promise<void>;
+  blocked(url: string): void;
+  navigated(url: string): void;
+}
+
+const isFile = (url: string) => url.startsWith("file:");
+
+/**
+ * Keeps the page on file: URLs. Navigations of the main frame elsewhere are aborted, which leaves
+ * the page as it was. A new window is closed at once; one for a file: URL opens in this page instead.
+ * Frames inside the page load what they like.
+ */
+async function guardNavigation(
+  page: BrowserPage,
+  session: CDPSession,
+  blocked: (url: string) => void,
+): Promise<void> {
+  const browser = await page.browser().target().createCDPSession();
+  const { targetInfo } = await session.send("Target.getTargetInfo");
+  const { frameTree } = await session.send("Page.getFrameTree");
+  const mainFrameId = frameTree.frame.id;
+  const popups = new Set<string>();
+
+  browser.on("Fetch.requestPaused", ({ requestId, frameId, request }) => {
+    const main = frameId === mainFrameId;
+    const allowed = main ? isFile(request.url) : !popups.has(frameId);
+    if (main && !allowed) blocked(request.url);
+    const reply = allowed
+      ? browser.send("Fetch.continueRequest", { requestId })
+      : browser.send("Fetch.failRequest", { requestId, errorReason: "Aborted" });
+    reply.catch(() => {});
+  });
+
+  browser.on("Target.targetCreated", ({ targetInfo: opened }) => {
+    if (opened.openerId !== targetInfo.targetId) return;
+    popups.add(opened.targetId);
+    closePopup(browser, opened.targetId).catch(() => {});
+  });
+
+  session.on("Page.windowOpen", ({ url }) => {
+    if (isFile(url)) session.send("Page.navigate", { url }).catch(() => {});
+    else blocked(url);
+  });
+
+  await browser.send("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document" }] });
+  await browser.send("Target.setDiscoverTargets", { discover: true });
+}
+
+async function closePopup(browser: CDPSession, targetId: string): Promise<void> {
+  // Puppeteer holds every new page until it has set it up. Closing a popup it still holds leaves
+  // the page that opened it frozen, so release it first.
+  const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+  await browser.connection()?.session(sessionId)?.send("Runtime.runIfWaitingForDebugger");
+  await browser.send("Target.closeTarget", { targetId });
+}
+
+export class HtmlPage {
+  private constructor(
+    private readonly page: BrowserPage,
+    private readonly session: CDPSession,
+  ) {}
+
+  static async open(page: BrowserPage, url: string, geometry: FrameGeometry, events: PageEvents): Promise<HtmlPage> {
+    const session = await page.createCDPSession();
+    const html = new HtmlPage(page, session);
+    session.on("Page.screencastFrame", ({ data, sessionId }) => {
+      const ack = () => void session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+      events.frame(data).then(ack, ack);
+    });
+    session.on("Page.frameNavigated", ({ frame }) => {
+      if (!frame.parentId) events.navigated(frame.unreachableUrl ?? frame.url);
+    });
+    await session.send("Page.enable");
+    await guardNavigation(page, session, (url) => events.blocked(url));
+    await html.setViewport(geometry);
+    const { errorText } = await session.send("Page.navigate", { url });
+    if (errorText) throw new Error(errorText);
+    await html.startScreencast();
+    return html;
+  }
+
+  /** The screencast is restarted because it does not reliably send a frame for a new viewport. */
+  async resize(geometry: FrameGeometry): Promise<void> {
+    await this.session.send("Page.stopScreencast");
+    await this.setViewport(geometry);
+    await this.startScreencast();
+  }
+
+  private async setViewport(geometry: FrameGeometry): Promise<void> {
+    // 0 keeps the scale Chrome was launched with.
+    await this.page.setViewport({ width: geometry.widthCss, height: geometry.heightCss, deviceScaleFactor: 0 });
+  }
+
+  /**
+   * Chrome refuses to start while a navigation hands the page over to the next document, and
+   * nothing marks the end of that: Page.frameNavigated can arrive first. So it is tried again
+   * until it starts or the page is gone.
+   */
+  private async startScreencast(): Promise<void> {
+    for (let wait = START_RETRY_MS; !this.session.detached; wait = Math.min(2 * wait, START_RETRY_MAX_MS)) {
+      try {
+        await this.session.send("Page.startScreencast", SCREENCAST);
+        return;
+      } catch {
+        await sleep(wait);
+      }
+    }
+  }
+}

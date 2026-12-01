@@ -1,3 +1,4 @@
+import stringWidth from "string-width";
 import { deleteAll } from "./kitty.ts";
 import type { CellSize, ScreenSize } from "./geometry.ts";
 import type { ScrollDelta } from "./scheduler.ts";
@@ -13,6 +14,10 @@ const SHOW_CURSOR = `${ESC}[?25h`;
 const CLEAR_SCREEN = `${ESC}[2J`;
 
 export type Key = { type: "quit" } | { type: "theme" } | { type: "scroll"; delta: ScrollDelta };
+
+export type Input = { type: "byte"; byte: number } | { type: "sequence"; params: string; final: string };
+
+export type Keymap = (input: Input) => Key | null;
 
 const MAX_CELL_PX = 1000;
 
@@ -61,6 +66,59 @@ export function sanitizeTerminalBlock(s: string): string {
   return s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "?");
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function truncateToDisplayWidth(
+  text: string,
+  maxDisplayWidth: number,
+): { text: string; displayWidth: number } {
+  let truncatedText = "";
+  let displayWidth = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    const segmentWidth = stringWidth(segment);
+    if (displayWidth + segmentWidth > maxDisplayWidth) break;
+    truncatedText += segment;
+    displayWidth += segmentWidth;
+  }
+  return { text: truncatedText, displayWidth };
+}
+
+export function statusLine(left: string, right: string, cols: number): string {
+  const { text, displayWidth: leftW } = truncateToDisplayWidth(left.replace(/[\x00-\x1f\x7f]/g, "?"), cols);
+  const rightW = stringWidth(right);
+  const line =
+    leftW + 1 + rightW <= cols
+      ? text + " ".repeat(cols - leftW - rightW) + right
+      : text + " ".repeat(cols - leftW);
+  return `${ESC}[7m${line}${ESC}[0m`;
+}
+
+export function markdownKeys(input: Input): Key | null {
+  if (input.type === "sequence") {
+    if (input.final === "A") return { type: "scroll", delta: { kind: "lines", n: -1 } };
+    if (input.final === "B") return { type: "scroll", delta: { kind: "lines", n: 1 } };
+    return null;
+  }
+  switch (String.fromCharCode(input.byte)) {
+    case "q":
+    case KEY_CTRL_C:
+      return { type: "quit" };
+    case "t":
+      return { type: "theme" };
+    case " ":
+    case KEY_CTRL_D:
+      return { type: "scroll", delta: { kind: "halfpage", dir: 1 } };
+    case KEY_CTRL_U:
+      return { type: "scroll", delta: { kind: "halfpage", dir: -1 } };
+    case "g":
+      return { type: "scroll", delta: { kind: "top" } };
+    case "G":
+      return { type: "scroll", delta: { kind: "bottom" } };
+    default:
+      return null;
+  }
+}
+
 export class Term {
   private alt = false;
   private buffer = Buffer.alloc(0);
@@ -71,12 +129,18 @@ export class Term {
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
+  constructor(private readonly keymap: Keymap = markdownKeys) {}
+
   size(): ScreenSize {
     return { cols: process.stdout.columns, rows: process.stdout.rows };
   }
 
   write(data: string): void {
     process.stdout.write(data);
+  }
+
+  writeAndWait(data: string): Promise<void> {
+    return new Promise((resolve) => process.stdout.write(data, () => resolve()));
   }
 
   enableInput(): void {
@@ -140,7 +204,7 @@ export class Term {
     while (i < buf.length) {
       const b = buf[i]!;
       if (b !== ESC_BYTE) {
-        this.handleByte(b);
+        this.input({ type: "byte", byte: b });
         i += 1;
         continue;
       }
@@ -163,7 +227,7 @@ export class Term {
           i += 1;
           continue;
         }
-        this.handleCursorKey(String.fromCharCode(buf[i + 2]!));
+        this.input({ type: "sequence", params: "", final: String.fromCharCode(buf[i + 2]!) });
         i += 3;
       } else if (
         kind === OSC_INTRODUCER ||
@@ -212,41 +276,12 @@ export class Term {
       this.primaryDaReplyHandler?.();
       return;
     }
-    this.handleCursorKey(ch);
+    this.input({ type: "sequence", params: paramStr, final: ch });
   }
 
-  private handleCursorKey(final: string): void {
-    if (final === "A") this.emit({ type: "scroll", delta: { kind: "lines", n: -1 } });
-    else if (final === "B") this.emit({ type: "scroll", delta: { kind: "lines", n: 1 } });
-  }
-
-  private handleByte(b: number): void {
-    switch (String.fromCharCode(b)) {
-      case "q":
-      case KEY_CTRL_C:
-        this.emit({ type: "quit" });
-        break;
-      case "t":
-        this.emit({ type: "theme" });
-        break;
-      case " ":
-      case KEY_CTRL_D:
-        this.emit({ type: "scroll", delta: { kind: "halfpage", dir: 1 } });
-        break;
-      case KEY_CTRL_U:
-        this.emit({ type: "scroll", delta: { kind: "halfpage", dir: -1 } });
-        break;
-      case "g":
-        this.emit({ type: "scroll", delta: { kind: "top" } });
-        break;
-      case "G":
-        this.emit({ type: "scroll", delta: { kind: "bottom" } });
-        break;
-    }
-  }
-
-  private emit(k: Key): void {
-    this.keyHandler?.(k);
+  private input(input: Input): void {
+    const key = this.keymap(input);
+    if (key) this.keyHandler?.(key);
   }
 
   enterAltScreen(): void {
