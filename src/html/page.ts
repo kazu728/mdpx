@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { CDPSession, Dialog, Page as BrowserPage, Protocol } from "puppeteer-core";
+import type { CDPSession, Dialog, Frame, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
+import type { Theme } from "../theme.ts";
 import type { FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 
@@ -9,6 +10,7 @@ const RETRY_MS = 10;
 const RETRY_MAX_MS = 1000;
 const RESTORE_WORLD = "mdpx";
 const RESTORE_QUIET_MS = 3000;
+const FOCUS_ANSWER_MS = 200;
 
 export type DialogType = Protocol.Page.DialogType;
 
@@ -81,6 +83,22 @@ async function closePopup(browser: CDPSession, targetId: string): Promise<void> 
   await browser.send("Target.closeTarget", { targetId });
 }
 
+function focusTakesText(): boolean {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element?.matches(":read-write") ?? false;
+}
+
+/**
+ * A frame the focus has left points at its body again, so only the frame holding the focus can say
+ * yes. A frame yet to load a document never answers and holds no field; the page is this slow only
+ * while busy, and then the key is left to it.
+ */
+function frameTakesText(frame: Frame, main: boolean): Promise<boolean> {
+  const answer = frame.evaluate(focusTakesText).catch(() => main);
+  return Promise.race([answer, sleep(FOCUS_ANSWER_MS, main)]);
+}
+
 function closeDialog(dialog: Dialog, events: PageEvents): void {
   const reply = ACCEPTED_DIALOGS.has(dialog.type()) ? dialog.accept() : dialog.dismiss();
   reply.catch(() => {});
@@ -123,7 +141,13 @@ export class HtmlPage {
     private readonly session: CDPSession,
   ) {}
 
-  static async open(page: BrowserPage, url: string, geometry: FrameGeometry, events: PageEvents): Promise<HtmlPage> {
+  static async open(
+    page: BrowserPage,
+    url: string,
+    geometry: FrameGeometry,
+    theme: Theme,
+    events: PageEvents,
+  ): Promise<HtmlPage> {
     const session = await page.createCDPSession();
     const html = new HtmlPage(page, session);
     session.on("Page.screencastFrame", ({ data, sessionId }) => {
@@ -139,6 +163,7 @@ export class HtmlPage {
     await session.send("Page.enable");
     await guardNavigation(page, session, (url) => events.blocked(url));
     await html.setViewport(geometry);
+    await html.setTheme(theme);
     const { errorText } = await session.send("Page.navigate", { url });
     if (errorText) throw new Error(errorText);
     await html.startScreencast();
@@ -152,14 +177,24 @@ export class HtmlPage {
     await this.startScreencast();
   }
 
-  mouse(event: MouseEvent): void {
-    if (event.type === "mousePressed" || event.type === "mouseWheel") this.forgetScroll();
-    this.session.send("Input.dispatchMouseEvent", event).catch(() => {});
+  async setTheme(theme: Theme): Promise<void> {
+    await this.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: theme }]);
   }
 
-  key(event: KeyEvent): void {
+  async takesText(): Promise<boolean> {
+    const main = this.page.mainFrame();
+    const answers = await Promise.all(this.page.frames().map((frame) => frameTakesText(frame, frame === main)));
+    return answers.includes(true);
+  }
+
+  async mouse(event: MouseEvent): Promise<void> {
+    if (event.type === "mousePressed" || event.type === "mouseWheel") this.forgetScroll();
+    await this.session.send("Input.dispatchMouseEvent", event).catch(() => {});
+  }
+
+  async key(event: KeyEvent): Promise<void> {
     if (event.type !== "keyUp") this.forgetScroll();
-    this.session.send("Input.dispatchKeyEvent", event).catch(() => {});
+    await this.session.send("Input.dispatchKeyEvent", event).catch(() => {});
   }
 
   /** The position is read once and kept until the reader moves the page: a page still coming back would read short of it. */

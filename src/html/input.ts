@@ -126,6 +126,22 @@ export class Mouse {
   }
 }
 
+/** Runtime.evaluate reaches the page apart from Input.dispatch*, so a barrier waits for the input before it to land. */
+export class InputQueue {
+  private landed: Promise<void> = Promise.resolve();
+  private held = 0;
+
+  send(dispatch: () => Promise<void> | undefined): void {
+    if (this.held) return this.barrier(async () => dispatch());
+    this.landed = Promise.all([this.landed, dispatch()]).then(() => {});
+  }
+
+  barrier(step: () => Promise<void>): void {
+    this.held++;
+    this.landed = this.landed.then(step).finally(() => this.held--);
+  }
+}
+
 function namedKey(key: string, keyCode: number, text?: string, code = key): KeyEvent[] {
   const base = { key, code, windowsVirtualKeyCode: keyCode };
   return [text ? { type: "keyDown", ...base, text } : { type: "rawKeyDown", ...base }, { type: "keyUp", ...base }];
