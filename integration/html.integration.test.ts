@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
@@ -9,6 +10,7 @@ import { HtmlApp, htmlControls } from "../src/html/app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
 import { Term } from "../src/term.ts";
+import { watchFile } from "../src/watch.ts";
 
 const exe = await resolveExecutable();
 
@@ -58,6 +60,40 @@ function recorder(): PageEvents & {
   return seen;
 }
 
+type Rgb = readonly [number, number, number];
+
+const BAND_CSS_PX = 100;
+const bandColor = (red: number, band: number): Rgb => [red, band * 5, 0];
+
+function bands(red: number): string {
+  const band = (i: number) => `<div style="height: ${BAND_CSS_PX}px; background: rgb(${bandColor(red, i).join()})"></div>`;
+  return `<!doctype html><body style="margin: 0">${Array.from({ length: 40 }, (_, i) => band(i)).join("")}</body>`;
+}
+
+const svg = (fill: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="rgb(${fill})"/></svg>`;
+
+function colorAt(browserPage: BrowserPage, png: string, x: number, y: number): Promise<Rgb | null> {
+  return browserPage
+    .evaluate(
+      async (data: string, x: number, y: number) => {
+        const img = new Image();
+        img.src = "data:image/png;base64," + data;
+        await img.decode();
+        const ctx = new OffscreenCanvas(img.width, img.height).getContext("2d")!;
+        ctx.drawImage(img, 0, 0);
+        const [r, g, b] = ctx.getImageData(x, y, 1, 1).data;
+        return [r!, g!, b!] as const;
+      },
+      png,
+      x,
+      y,
+    )
+    .catch(() => null);
+}
+
+const near = (a: Rgb | null, b: Rgb) => a !== null && a.every((v, i) => Math.abs(v - b[i]!) <= 2);
+
 function scrollbarRows(browserPage: BrowserPage, png: string): Promise<number> {
   return browserPage.evaluate(async (data: string) => {
     const img = new Image();
@@ -96,8 +132,8 @@ describe.skipIf(!exe)("html page", () => {
     await chrome?.close();
   });
 
-  async function show(name: string, g: FrameGeometry): Promise<void> {
-    await browserPage.goto(fixture(name));
+  async function show(url: string, g: FrameGeometry): Promise<void> {
+    await browserPage.goto(url);
     seen.reset();
     await page.resize(g);
     await until(() => seen.frames.some((f) => fits(f, g)));
@@ -123,12 +159,12 @@ describe.skipIf(!exe)("html page", () => {
 
   test("an SVG fills the image of a wide Herdr pane narrowed to the file transfer limit", async () => {
     const wide = resolveFrameGeometry({ cols: 400, rows: 80 }, CELL, SCALE, HERDR_FILE_TRANSFER_BYTES);
-    await show("figure.svg", wide);
+    await show(fixture("figure.svg"), wide);
     expect(await browserPage.evaluate(() => document.documentElement.localName)).toBe("svg");
   }, 30000);
 
   test("links, location changes and new windows that leave file: are stopped and named, and the page stays", async () => {
-    await show("links.html", PANE);
+    await show(fixture("links.html"), PANE);
     const attempts = [
       ["#link", "https://example.com/link"],
       ["#assign", "https://example.com/assign"],
@@ -148,7 +184,7 @@ describe.skipIf(!exe)("html page", () => {
   }, 30000);
 
   test("a file: link opens in the page, also when it asks for a new window", async () => {
-    await show("links.html", PANE);
+    await show(fixture("links.html"), PANE);
     await browserPage.click("#local-tab");
     await until(() => browserPage.url() === fixture("page.html"));
     await until(async () => (await browserPage.browser().pages()).length === 1);
@@ -184,7 +220,7 @@ describe.skipIf(!exe)("html page", () => {
   }, 30000);
 
   test("a long page shows its scrollbar while it scrolls", async () => {
-    await show("page.html", PANE);
+    await show(fixture("page.html"), PANE);
     await browserPage.mouse.move(PANE.widthCss / 2, PANE.heightCss / 2);
     await browserPage.mouse.wheel({ deltaY: 600 });
     await until(async () => (await scrollbarRows(browserPage, seen.frames.at(-1)!)) > 0);
@@ -194,7 +230,7 @@ describe.skipIf(!exe)("html page", () => {
     const app = new HtmlApp({
       term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
       cell: CELL,
-      filename: "controls.html",
+      path: resolve(import.meta.dir, "fixtures", "controls.html"),
       frameBytes: null,
       open: async () => page,
       isShuttingDown: () => false,
@@ -226,7 +262,7 @@ describe.skipIf(!exe)("html page", () => {
   const data = (selector: string, key: string) => browserPage.$eval(selector, (el, k) => (el as HTMLElement).dataset[k], key);
 
   test("a click on a button reaches it", async () => {
-    await show("controls.html", PANE);
+    await show(fixture("controls.html"), PANE);
     const send = await terminal();
     const { center } = await box("#button");
     send(sgr(MOVE, center) + sgr(PRESS, center) + sgr(PRESS, center, "m"));
@@ -234,7 +270,7 @@ describe.skipIf(!exe)("html page", () => {
   }, 30000);
 
   test("a slider follows a drag, and a drag released outside the pane ends where it left", async () => {
-    await show("controls.html", PANE);
+    await show(fixture("controls.html"), PANE);
     const send = await terminal();
     const { left, right, middle } = await box("#slider");
     const along = (f: number): [number, number] => [left + f * (right - left), middle];
@@ -257,20 +293,124 @@ describe.skipIf(!exe)("html page", () => {
   }, 30000);
 
   test("the wheel scrolls the page one cell per report", async () => {
-    await show("controls.html", PANE);
+    await show(fixture("controls.html"), PANE);
     const send = await terminal();
     send(sgr(WHEEL_DOWN, [300, 300]).repeat(6));
     await until(async () => (await browserPage.evaluate(() => scrollY)) === 6 * (CELL.cellHpx / SCALE));
   }, 30000);
 
   test("text typed into a field lands there, edited by Backspace and the arrows", async () => {
-    await show("controls.html", PANE);
+    await show(fixture("controls.html"), PANE);
     const send = await terminal();
     const { center } = await box("#field");
     send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
     send("héllo\x7f!" + `${ESC}[D` + "x" + `${ESC}[C` + " あ😀");
     await until(async () => (await value("#field", "value")) === "héllx! あ😀");
   }, 30000);
+
+  describe("on save", () => {
+    let dir: string;
+
+    beforeAll(() => {
+      dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-reload-")));
+    });
+
+    afterAll(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    // A save written right after the watcher started went unseen in 6 of about 180 runs of this file,
+    // so the watcher starts before the page loads the file, as in mdpx. The write that creates the
+    // file can then bring one reload more than a test makes, and the tests allow for it.
+    async function openWatched(name: string, content: string): Promise<{ path: string; close(): Promise<void> }> {
+      const path = join(dir, name);
+      const reloads: Promise<void>[] = [];
+      let loaded = false;
+      const watcher = watchFile(path, () => {
+        if (loaded) reloads.push(page.reload());
+      });
+      writeFileSync(path, content);
+      await show(pathToFileURL(path).href, PANE);
+      loaded = true;
+      return {
+        path,
+        async close() {
+          watcher.close();
+          await Promise.all(reloads);
+        },
+      };
+    }
+
+    const topLeft = (png: string) => colorAt(browserPage, png, 10, 10);
+    const filled = (c: Rgb) =>
+      `<!doctype html><link rel="stylesheet" href="style.css"><body style="margin: 0; background: rgb(${c.join()})"></body>`;
+    const before: Rgb = [47, 129, 247];
+    const after: Rgb = [255, 211, 61];
+
+    test("rewriting the file brings a frame of its new content, for an HTML page and an SVG", async () => {
+      for (const [name, write] of [
+        ["out.html", filled],
+        ["out.svg", (c: Rgb) => svg(c.join())],
+      ] as const) {
+        const file = await openWatched(name, write(before));
+        try {
+          await until(async () => near(await topLeft(seen.frames.at(-1)!), before));
+          writeFileSync(file.path, write(after));
+          await until(async () => near(await topLeft(seen.frames.at(-1)!), after));
+        } finally {
+          await file.close();
+        }
+      }
+    }, 30000);
+
+    test("a stylesheet the page loads is not watched, only the file itself", async () => {
+      const file = await openWatched("solo.html", filled(before));
+      const quiet = () => new Promise((r) => setTimeout(r, 300));
+      try {
+        writeFileSync(join(dir, "style.css"), "p { color: red }");
+        writeFileSync(file.path, filled(after));
+        await until(async () => near(await topLeft(seen.frames.at(-1)!), after));
+        await quiet();
+        const visits = seen.visited.length;
+        writeFileSync(join(dir, "style.css"), "p { color: blue }");
+        await quiet();
+        expect(seen.visited).toHaveLength(visits);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    test("a page reloaded on save comes back where it was scrolled, also after saves in quick succession", async () => {
+      const file = await openWatched("scrolled.html", bands(0));
+      const band = 10;
+      const scrolled = () => browserPage.evaluate(() => scrollY).catch(() => null);
+      try {
+        await until(async () => {
+          await browserPage.evaluate((y: number) => scrollTo(0, y), band * BAND_CSS_PX).catch(() => {});
+          return near(await topLeft(seen.frames.at(-1)!), bandColor(0, band));
+        });
+        for (const red of [80, 160, 240]) {
+          writeFileSync(file.path, bands(red));
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        await until(async () => near(await topLeft(seen.frames.at(-1)!), bandColor(240, band)));
+        await until(async () => (await scrolled()) === band * BAND_CSS_PX);
+      } finally {
+        await file.close();
+      }
+    }, 30000);
+
+    // Chrome refused about half the reloads sent 2-5ms after another (macOS, Chrome 158).
+    test("a reload refused while the page changes over to the next document is sent again", async () => {
+      await show(fixture("page.html"), PANE);
+      for (let i = 0; i < 24; i++) {
+        await page.reload();
+        await new Promise((r) => setTimeout(r, 1 + (i % 6)));
+        await page.reload();
+      }
+      expect(browserPage.url()).toBe(fixture("page.html"));
+    }, 30000);
+  });
 
   test("closing Chrome deletes its temporary profile once Chrome has exited", async () => {
     const process = browserPage.browser().process()!;

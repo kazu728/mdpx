@@ -21,11 +21,11 @@ export function htmlKeys(input: Input): Key {
 
 export const htmlControls: Controls = { modes: [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS], keymap: htmlKeys };
 
-function fileName(url: string): string {
+function filePath(url: string): string | null {
   try {
-    return basename(fileURLToPath(url));
+    return fileURLToPath(url);
   } catch {
-    return url;
+    return null;
   }
 }
 
@@ -38,12 +38,13 @@ export interface ScreencastPage {
   resize(geometry: FrameGeometry): Promise<void>;
   mouse(event: MouseEvent): void;
   key(event: KeyEvent): void;
+  reload(): Promise<void>;
 }
 
 export interface HtmlAppDeps {
   term: Pick<Term, "size" | "write" | "writeAndWait">;
   cell: CellSize;
-  filename: string;
+  path: string;
   frameBytes: number | null;
   open(geometry: FrameGeometry, events: PageEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
@@ -56,13 +57,15 @@ export class HtmlApp {
   private readonly page: Promise<ScreencastPage>;
   private ready: ScreencastPage | null = null;
   private readonly mouse = new Mouse((event) => this.ready?.mouse(event));
-  private resizing: Promise<void> = Promise.resolve();
+  private pageWork: Promise<void> = Promise.resolve();
   private resizePending = false;
+  private reloadPending = false;
   private document: string;
+  private showsWatchedFile = true;
   private notice = "";
 
   constructor(private readonly deps: HtmlAppDeps) {
-    this.document = deps.filename;
+    this.document = basename(deps.path);
     this.geometry = this.measure(deps.cell);
     this.gate = new FrameGate(this.geometry);
     this.write(this.status());
@@ -93,18 +96,30 @@ export class HtmlApp {
     this.write(resizeEscape(this.geometry, kept) + this.status());
     if (kept) return;
     this.resizePending = true;
-    this.resizing = this.resizing.then(() => this.applyResize());
-  }
-
-  private async applyResize(): Promise<void> {
-    try {
-      const page = await this.page;
+    this.enqueue(async (page) => {
       if (!this.resizePending) return;
       this.resizePending = false;
       await page.resize(this.geometry);
-    } catch (e) {
-      await this.deps.fail(e);
-    }
+    });
+  }
+
+  fileChanged(): void {
+    this.reloadPending = true;
+    this.enqueue(async (page) => {
+      if (!this.reloadPending) return;
+      this.reloadPending = false;
+      if (this.showsWatchedFile) await page.reload();
+    });
+  }
+
+  private enqueue(apply: (page: ScreencastPage) => Promise<void>): void {
+    this.pageWork = this.pageWork.then(async () => {
+      try {
+        await apply(await this.page);
+      } catch (e) {
+        await this.deps.fail(e);
+      }
+    });
   }
 
   private async show(pngBase64: string): Promise<void> {
@@ -113,7 +128,9 @@ export class HtmlApp {
   }
 
   private navigated(url: string): void {
-    this.document = fileName(url);
+    const path = filePath(url);
+    this.document = path === null ? url : basename(path);
+    this.showsWatchedFile = path === this.deps.path;
     this.write(this.status());
   }
 
@@ -150,7 +167,7 @@ export function startHtml(path: string, session: HtmlSession): HtmlApp {
   return new HtmlApp({
     term: session.term,
     cell: session.cell,
-    filename: basename(path),
+    path,
     frameBytes: detectFileTransferBytes(),
     isShuttingDown: session.isShuttingDown,
     async open(geometry, events) {

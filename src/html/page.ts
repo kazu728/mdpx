@@ -5,8 +5,8 @@ import type { FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 
 const SCREENCAST = { format: "png" } as const;
-const START_RETRY_MS = 10;
-const START_RETRY_MAX_MS = 1000;
+const RETRY_MS = 10;
+const RETRY_MAX_MS = 1000;
 
 export type DialogType = Protocol.Page.DialogType;
 
@@ -126,20 +126,29 @@ export class HtmlPage {
     this.session.send("Input.dispatchKeyEvent", event).catch(() => {});
   }
 
+  /** Chrome brings the page back to where it was scrolled, if the page is that tall by the time it loads. */
+  reload(): Promise<void> {
+    return this.retryThroughHandover(() => this.session.send("Page.reload"));
+  }
+
   private async setViewport(geometry: FrameGeometry): Promise<void> {
     // 0 keeps the scale Chrome was launched with.
     await this.page.setViewport({ width: geometry.widthCss, height: geometry.heightCss, deviceScaleFactor: 0 });
   }
 
+  private startScreencast(): Promise<void> {
+    return this.retryThroughHandover(() => this.session.send("Page.startScreencast", SCREENCAST));
+  }
+
   /**
-   * Chrome refuses to start while a navigation hands the page over to the next document, and
-   * nothing marks the end of that: Page.frameNavigated can arrive first. So it is tried again
-   * until it starts or the page is gone.
+   * Chrome refuses some commands while a navigation hands the page over to the next document, and
+   * nothing marks the end of that: Page.frameNavigated can arrive first. So the command is tried
+   * again until Chrome takes it or the page is gone.
    */
-  private async startScreencast(): Promise<void> {
-    for (let wait = START_RETRY_MS; !this.session.detached; wait = Math.min(2 * wait, START_RETRY_MAX_MS)) {
+  private async retryThroughHandover(send: () => Promise<unknown>): Promise<void> {
+    for (let wait = RETRY_MS; !this.session.detached; wait = Math.min(2 * wait, RETRY_MAX_MS)) {
       try {
-        await this.session.send("Page.startScreencast", SCREENCAST);
+        await send();
         return;
       } catch {
         await sleep(wait);
