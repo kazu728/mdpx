@@ -176,6 +176,31 @@ describe.skipIf(!exe)("markdown page", () => {
     expect(await scrolledLeft()).toBe(300);
   }, 30000);
 
+  test("a wide formula scrolls sideways on its own, as on GitHub, and a tall one gets no scrollbar of its own", async () => {
+    const wide = Array.from({ length: 40 }, (_, i) => `a_{${i}} b_{${i}}`).join(" + ");
+    await show(`$$\n${wide}\n$$\n\n\`\`\`math\n${wide}\n\`\`\`\n\n$$\n\\frac{\\int_0^\\infty \\sum_{k=1}^{n} x_k \\, dx}{\\prod_{j=1}^{m} \\sqrt{y_j}}\n$$`);
+    const sizes = await browserPage.evaluate(() => ({
+      page: [document.documentElement.scrollWidth, document.documentElement.clientWidth],
+      formulas: Array.from(document.querySelectorAll(".katex-display"), (e) => ({
+        wide: e.scrollWidth > e.clientWidth,
+        overflowY: getComputedStyle(e).overflowY,
+      })),
+    }));
+    expect(sizes.page[0]).toBe(sizes.page[1]!);
+    expect(sizes.formulas.map((f) => f.wide)).toEqual([true, true, false]);
+    expect(sizes.formulas.every((f) => f.overflowY === "hidden")).toBe(true);
+  }, 30000);
+
+  test("a wide formula scrolled sideways stays where it was when it is edited", async () => {
+    const formula = (last: string) => `$$\n${Array.from({ length: 40 }, (_, i) => `a_{${i}}`).join(" + ")} + ${last}\n$$`;
+    const scrolledLeft = () => browserPage.evaluate(() => document.querySelector(".katex-display")!.scrollLeft);
+    await show(formula("x"));
+    await browserPage.evaluate(() => void (document.querySelector(".katex-display")!.scrollLeft = 200));
+    expect(await scrolledLeft()).toBe(200);
+    await save(formula("y"));
+    expect(await scrolledLeft()).toBe(200);
+  }, 30000);
+
   test("an image replaced on disk is shown anew by the next save, and an edit beside an unchanged one keeps its URL", async () => {
     const image = join(docs, "pic.svg");
     const width = () => browserPage.evaluate(() => document.querySelector("img")?.naturalWidth ?? 0);

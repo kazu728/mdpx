@@ -145,7 +145,7 @@ const RUNTIME = String.raw`
       const pairs = counterparts(old, ordered, kept);
       for (const [from, to] of pairs) for (const [a, b] of alike(from, to, "details")) b.open = a.open;
       const sideways = pairs
-        .flatMap(([from, to]) => alike(from, to, "table, pre"))
+        .flatMap(([from, to]) => alike(from, to, "table, pre, .katex-display"))
         .filter(([a]) => a.scrollLeft > 0)
         .map(([a, b]) => [b, a.scrollLeft]);
       let changed = kept.size !== old.length || kept.size !== ordered.length;
@@ -181,6 +181,7 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
   .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
   .markdown-body > .mdpx-block:first-child > :first-child { margin-top: 0 !important; }
   .markdown-body > .mdpx-block:last-child > :last-child { margin-bottom: 0 !important; }
+  .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; padding: 6px 0; }
 </style>
 </head>
 <body>
