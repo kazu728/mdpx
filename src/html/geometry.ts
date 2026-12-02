@@ -2,6 +2,8 @@ import type { CellSize, ScreenSize } from "../geometry.ts";
 
 const RGBA_BYTES = 4;
 const STATUS_ROWS = 1;
+const CSS_PX_PER_CELL_HEIGHT = 16;
+const SCALE_STEPS = 2;
 const PNG_IHDR_BASE64_CHARS = 32;
 const PNG_IHDR_WIDTH_OFFSET = 16;
 const PNG_IHDR_HEIGHT_OFFSET = 20;
@@ -27,9 +29,14 @@ function gcd(a: number, b: number): number {
   return b === 0 ? a : gcd(b, a % b);
 }
 
+export function pageScale(cell: CellSize): number {
+  return Math.max(1, Math.round((cell.cellHpx / CSS_PX_PER_CELL_HEIGHT) * SCALE_STEPS) / SCALE_STEPS);
+}
+
 /** The most cells, up to `cells`, that span a whole number of CSS px; at least one such step. */
 function usableCells(cells: number, cellPx: number, scale: number): number {
-  const step = scale / gcd(scale, cellPx);
+  const scaleSteps = scale * SCALE_STEPS;
+  const step = scaleSteps / gcd(scaleSteps, cellPx * SCALE_STEPS);
   return Math.max(step, cells - (cells % step));
 }
 

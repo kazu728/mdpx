@@ -427,6 +427,6 @@ export async function startMarkdown(
   const shellPath = join(await session.tempDir(), "shell.html");
   await writeShell(shellPath, dirname(mdPath));
   return screencastApp(mdPath, shellPath, session, async (geometry, theme, events) =>
-    MarkdownPage.open(await launchPage(session), { shellPath, mdPath }, geometry, theme, events),
+    MarkdownPage.open(await launchPage(session, geometry.scale), { shellPath, mdPath }, geometry, theme, events),
   );
 }

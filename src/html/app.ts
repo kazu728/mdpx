@@ -5,12 +5,11 @@ import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
 import type { Controls, Input, Key, ScrollDelta, Term } from "../term.ts";
 import type { Theme } from "../theme.ts";
-import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
+import { pageScale, resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
 import { InputQueue, keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
 import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
-const SCALE = 2;
 const KEY_CTRL_C = "\x03";
 const THEME_KEY = { type: "char", char: "t" } as const satisfies Input;
 const MOUSE_ANY_MOTION = 1003;
@@ -64,6 +63,7 @@ export interface HtmlAppDeps {
 }
 
 export class HtmlApp {
+  private readonly scale: number;
   private geometry: FrameGeometry;
   private readonly gate: FrameGate;
   private readonly page: Promise<ScreencastPage>;
@@ -81,6 +81,7 @@ export class HtmlApp {
 
   constructor(private readonly deps: HtmlAppDeps) {
     this.document = basename(deps.path);
+    this.scale = pageScale(deps.cell);
     this.geometry = this.measure(deps.cell);
     this.gate = new FrameGate(this.geometry);
     this.write(this.status());
@@ -182,7 +183,7 @@ export class HtmlApp {
   }
 
   private measure(cell: CellSize): FrameGeometry {
-    return resolveFrameGeometry(this.deps.term.size(), cell, SCALE, this.deps.frameBytes);
+    return resolveFrameGeometry(this.deps.term.size(), cell, this.scale, this.deps.frameBytes);
   }
 }
 
@@ -196,10 +197,10 @@ export interface HtmlSession {
 
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export async function launchPage(session: HtmlSession): Promise<BrowserPage> {
+export async function launchPage(session: HtmlSession, scale: number): Promise<BrowserPage> {
   const { chrome } = session;
   const browserPage = await chrome
-    .launch(launchOptions(SCALE))
+    .launch(launchOptions(scale))
     .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorMessage(e)}`));
   browserPage.browser().once("disconnected", () => void session.shutdown(1, "Chrome exited"));
   return browserPage;
@@ -225,6 +226,6 @@ export function screencastApp(
 
 export function startHtml(path: string, session: HtmlSession): HtmlApp {
   return screencastApp(path, path, session, async (geometry, theme, events) =>
-    HtmlPage.open(await launchPage(session), pathToFileURL(path).href, geometry, theme, events),
+    HtmlPage.open(await launchPage(session, geometry.scale), pathToFileURL(path).href, geometry, theme, events),
   );
 }
