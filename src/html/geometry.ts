@@ -2,6 +2,9 @@ import type { CellSize, ScreenSize } from "../geometry.ts";
 
 const RGBA_BYTES = 4;
 const STATUS_ROWS = 1;
+const PNG_IHDR_BASE64_CHARS = 32;
+const PNG_IHDR_WIDTH_OFFSET = 16;
+const PNG_IHDR_HEIGHT_OFFSET = 20;
 
 /**
  * The page is shown as one image spanning `cols` x `rows` cells from the top left. The image is
@@ -55,6 +58,11 @@ export function resolveFrameGeometry(
     widthCss: widthPx / scale,
     heightCss: heightPx / scale,
   };
+}
+
+export function pngFits(pngBase64: string, geometry: FrameGeometry): boolean {
+  const head = Buffer.from(pngBase64.slice(0, PNG_IHDR_BASE64_CHARS), "base64");
+  return head.readUInt32BE(PNG_IHDR_WIDTH_OFFSET) === geometry.widthPx && head.readUInt32BE(PNG_IHDR_HEIGHT_OFFSET) === geometry.heightPx;
 }
 
 export function sameImage(a: FrameGeometry, b: FrameGeometry): boolean {

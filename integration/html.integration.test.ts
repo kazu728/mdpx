@@ -3,11 +3,12 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Page as BrowserPage } from "puppeteer-core";
+import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
 import { HERDR_FILE_TRANSFER_BYTES } from "../src/geometry.ts";
 import { HtmlApp, htmlControls } from "../src/html/app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
+import { keyEvents } from "../src/html/input.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
 import { Term } from "../src/term.ts";
 import { watchFile } from "../src/watch.ts";
@@ -171,7 +172,7 @@ describe.skipIf(!exe)("html page", () => {
     expect(await browserPage.evaluate(() => document.documentElement.localName)).toBe("svg");
   }, 30000);
 
-  test("links, location changes and new windows that leave file: are stopped and named, and the page stays", async () => {
+  test("links, location changes and new windows that leave file: are stopped and named, and the page stays, in frames of the pane's size", async () => {
     await show(fixture("links.html"), PANE);
     const attempts = [
       ["#link", "https://example.com/link"],
@@ -188,14 +189,48 @@ describe.skipIf(!exe)("html page", () => {
     expect(await browserPage.evaluate(() => location.href)).toBe(fixture("links.html"));
     const frames = seen.frames.length;
     await browserPage.evaluate(() => (document.body.style.background = "#ffd33d"));
-    await until(() => seen.frames.length > frames);
+    await until(() => seen.frames.slice(frames).some((f) => fits(f, PANE)));
   }, 30000);
 
-  test("a file: link opens in the page, also when it asks for a new window", async () => {
+  const blank = { x: PANE.widthCss / 2, y: PANE.heightCss - 10, button: "left", clickCount: 1 } as const;
+
+  test.each([
+    [
+      "a click it passes on",
+      async () => {
+        await page.mouse({ type: "mousePressed", ...blank, buttons: 1 });
+        await page.mouse({ type: "mouseReleased", ...blank, buttons: 0 });
+      },
+    ],
+    [
+      "a key it passes on",
+      async () => {
+        for (const event of keyEvents({ type: "char", char: "x" })) await page.key(event);
+      },
+    ],
+    ["a switch of the theme", () => page.setTheme("dark")],
+    ["a new window it closes", () => browserPage.click("#tab")],
+  ] as const)("once Chrome stops sending frames, they come again after %s, showing the page as it is", async (_, act) => {
+    await show(fixture("links.html"), PANE);
+    await (page as unknown as { session: CDPSession }).session.send("Page.stopScreencast");
+    await sleep(300);
+    const frames = seen.frames.length;
+    const blue: Rgb = [47, 129, 247];
+    await browserPage.evaluate((c) => (document.body.style.background = `rgb(${c.join()})`), blue);
+    await sleep(1500);
+    expect(seen.frames).toHaveLength(frames);
+    await act();
+    await until(async () => near(await colorAt(browserPage, seen.frames.at(-1)!, blank.x * SCALE, blank.y * SCALE), blue));
+  }, 30000);
+
+  test("a file: link opens in the page, also when it asks for a new window, in frames of the pane's size", async () => {
     await show(fixture("links.html"), PANE);
     await browserPage.click("#local-tab");
     await until(() => browserPage.url() === fixture("page.html"));
     await until(async () => (await browserPage.browser().pages()).length === 1);
+    const frames = seen.frames.length;
+    await browserPage.evaluate(() => (document.body.style.background = "#ffd33d"));
+    await until(() => seen.frames.slice(frames).some((f) => fits(f, PANE)));
     await browserPage.goto(fixture("links.html"));
     await browserPage.click("#local");
     await until(() => browserPage.url() === fixture("page.html"));

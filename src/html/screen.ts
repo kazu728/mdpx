@@ -1,6 +1,6 @@
 import { display } from "../kitty.ts";
 import { statusLine } from "../term.ts";
-import type { FrameGeometry } from "./geometry.ts";
+import { pngFits, type FrameGeometry } from "./geometry.ts";
 
 const ESC = "\x1b";
 const SYNC_START = `${ESC}[?2026h`;
@@ -16,15 +16,6 @@ const PLACEMENT_ID = 1;
 const QUIT_HINT = "Ctrl-C:quit";
 const C1_CONTROLS = /[\x80-\x9f]/g;
 
-const PNG_IHDR_BASE64_CHARS = 32;
-const PNG_IHDR_WIDTH_OFFSET = 16;
-const PNG_IHDR_HEIGHT_OFFSET = 20;
-
-function pngSize(pngBase64: string): { width: number; height: number } {
-  const head = Buffer.from(pngBase64.slice(0, PNG_IHDR_BASE64_CHARS), "base64");
-  return { width: head.readUInt32BE(PNG_IHDR_WIDTH_OFFSET), height: head.readUInt32BE(PNG_IHDR_HEIGHT_OFFSET) };
-}
-
 export class FrameGate {
   private last: string | null = null;
 
@@ -36,9 +27,7 @@ export class FrameGate {
   }
 
   accept(pngBase64: string): boolean {
-    const { width, height } = pngSize(pngBase64);
-    if (width !== this.geometry.widthPx || height !== this.geometry.heightPx) return false;
-    if (pngBase64 === this.last) return false;
+    if (!pngFits(pngBase64, this.geometry) || pngBase64 === this.last) return false;
     this.last = pngBase64;
     return true;
   }
