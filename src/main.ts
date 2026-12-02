@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 import { realpathSync, statSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { extname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
 import type { CellSize } from "./geometry.ts";
@@ -50,7 +48,6 @@ interface Session {
   term: Term;
   cell: CellSize;
   chrome: Chrome;
-  tempDir(): Promise<string>;
   isShuttingDown(): boolean;
   shutdown(code: number, message?: string): Promise<never>;
 }
@@ -69,7 +66,6 @@ async function runApp(path: string, html: boolean): Promise<void> {
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);
-  let dir: string | null = null;
   let app: HtmlApp | null = null;
   let shuttingDown = false;
 
@@ -80,7 +76,6 @@ async function runApp(path: string, html: boolean): Promise<void> {
       term.restore();
       if (message) warn(message);
       await Promise.race([chrome.close(), sleep(CHROME_CLOSE_TIMEOUT_MS)]);
-      if (dir) await rm(dir, { recursive: true, force: true });
     } catch {}
     process.exit(code);
   }
@@ -109,7 +104,6 @@ async function runApp(path: string, html: boolean): Promise<void> {
       term,
       cell,
       chrome,
-      tempDir: async () => (dir = await mkdtemp(join(tmpdir(), "mdpx-"))),
       isShuttingDown: () => shuttingDown,
       shutdown,
     };
@@ -119,7 +113,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
       return shutdown(1, `cannot watch the directory: ${errorMessage(e)}`);
     }
     term.enterAltScreen();
-    app = html ? startHtml(path, session) : await startMarkdown(path, session);
+    app = html ? startHtml(path, session) : startMarkdown(path, session);
   } catch (e) {
     return shutdown(1, errorText(e));
   }

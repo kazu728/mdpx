@@ -294,7 +294,6 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
       term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
       cell: CELL,
       path,
-      pagePath: path,
       frameBytes: null,
       open: async () => page,
       isShuttingDown: () => false,

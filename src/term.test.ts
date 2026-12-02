@@ -22,7 +22,7 @@ describe("Term", () => {
   }
 
   const sequence = (final: string): Key => ({ type: "input", input: { type: "sequence", params: "", final } });
-  const halfpage = (dir: 1 | -1): Key => ({ type: "scroll", delta: { kind: "halfpage", dir } });
+  const char = (char: string): Key => ({ type: "input", input: { type: "char", char } });
   const QUIT: Key = { type: "quit" };
 
   const BINDINGS: [string, Key][] = [
@@ -33,13 +33,10 @@ describe("Term", () => {
     [`${ESC}[A`, sequence("A")],
     [`${ESC}OB`, sequence("B")],
     [`${ESC}OA`, sequence("A")],
-    ["a", { type: "input", input: { type: "char", char: "a" } }],
+    ["a", char("a")],
     [`${ESC}[<0;1;2M`, { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } }],
-    [" ", halfpage(1)],
-    ["\x04", halfpage(1)],
-    ["\x15", halfpage(-1)],
-    ["g", { type: "scroll", delta: { kind: "top" } }],
-    ["G", { type: "scroll", delta: { kind: "bottom" } }],
+    [" ", char(" ")],
+    ["\x04", char("\x04")],
   ];
 
   describe("key input", () => {
@@ -55,7 +52,7 @@ describe("Term", () => {
     test("keys arriving together in one read are all handled in order", () => {
       const t = terminal();
       t.input(`t ${ESC}[A${ESC}OB`);
-      assert.deepEqual(t.keys, [{ type: "theme" }, halfpage(1), sequence("A"), sequence("B")]);
+      assert.deepEqual(t.keys, [{ type: "theme" }, char(" "), sequence("A"), sequence("B")]);
     });
 
     test("a sequence split across reads is reassembled", () => {
@@ -85,7 +82,7 @@ describe("Term", () => {
     test("a lone ESC does not swallow the next key", () => {
       const t = terminal();
       t.input(`${ESC} `);
-      assert.deepEqual(t.keys, [halfpage(1)]);
+      assert.deepEqual(t.keys, [char(" ")]);
     });
 
     test("Ctrl-C inside a malformed CSI still quits", () => {

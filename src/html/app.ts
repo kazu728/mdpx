@@ -3,11 +3,10 @@ import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
-import type { Controls, Input, Key, ScrollDelta, Term } from "../term.ts";
-import type { Theme } from "../theme.ts";
+import type { Controls, Input, Key, Term } from "../term.ts";
 import { pageScale, resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
 import { InputQueue, keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
-import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
+import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents, type Theme } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
 const KEY_CTRL_C = "\x03";
@@ -39,8 +38,6 @@ export interface ScreencastPage {
   takesText(): Promise<boolean>;
   mouse(event: MouseEvent): Promise<void>;
   key(event: KeyEvent): Promise<void>;
-  /** Only a page whose keymap has scroll keys needs to take them. */
-  scroll?(delta: ScrollDelta): Promise<void>;
   reload(): Promise<void>;
 }
 
@@ -52,10 +49,7 @@ export interface ScreencastEvents extends PageEvents {
 export interface HtmlAppDeps {
   term: Pick<Term, "size" | "write" | "writeAndWait">;
   cell: CellSize;
-  /** The watched file, named on the status line. */
   path: string;
-  /** The file the page loads to show `path`: `path` itself, or a page that renders it. */
-  pagePath: string;
   frameBytes: number | null;
   open(geometry: FrameGeometry, theme: Theme, events: ScreencastEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
@@ -107,7 +101,6 @@ export class HtmlApp {
     const page = this.ready;
     if (!page) return;
     if (k.type === "theme") return this.input.barrier(() => this.themeKey(page));
-    if (k.type === "scroll") return this.input.barrier(async () => page.scroll?.(k.delta).catch((e) => this.deps.fail(e)));
     if (k.type !== "input") return;
     const mouse = parseMouse(k.input);
     if (mouse) this.mouse.report(mouse, this.geometry);
@@ -164,9 +157,9 @@ export class HtmlApp {
 
   private navigated(url: string): void {
     const path = filePath(url);
-    this.showsWatchedFile = path === this.deps.pagePath;
+    this.showsWatchedFile = path === this.deps.path;
     this.following = false;
-    this.document = this.showsWatchedFile ? basename(this.deps.path) : path === null ? url : basename(path);
+    this.document = path === null ? url : basename(path);
     this.write(this.status());
   }
 
@@ -208,17 +201,11 @@ export async function launchPage(session: HtmlSession, scale: number): Promise<B
   return browserPage;
 }
 
-export function screencastApp(
-  path: string,
-  pagePath: string,
-  session: HtmlSession,
-  open: HtmlAppDeps["open"],
-): HtmlApp {
+export function screencastApp(path: string, session: HtmlSession, open: HtmlAppDeps["open"]): HtmlApp {
   return new HtmlApp({
     term: session.term,
     cell: session.cell,
     path,
-    pagePath,
     frameBytes: detectFileTransferBytes(),
     isShuttingDown: session.isShuttingDown,
     open,
@@ -227,7 +214,7 @@ export function screencastApp(
 }
 
 export function startHtml(path: string, session: HtmlSession): HtmlApp {
-  return screencastApp(path, path, session, async (geometry, theme, events) =>
+  return screencastApp(path, session, async (geometry, theme, events) =>
     HtmlPage.open(await launchPage(session, geometry.scale), pathToFileURL(path).href, geometry, theme, events),
   );
 }

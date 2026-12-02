@@ -163,6 +163,15 @@ const ARROWS: Record<string, KeyEvent[]> = {
 const PAGE_KEYS: Record<string, KeyEvent[]> = { "5": namedKey("PageUp", 33), "6": namedKey("PageDown", 34) };
 const CHAR_KEYS: Record<string, KeyEvent[]> = { "\r": ENTER, " ": SPACE, "\t": TAB, "\x7f": BACKSPACE, "\b": BACKSPACE };
 const CONTROL = /^\p{Cc}$/u;
+const CTRL_LETTER = /^[\x01-\x1a]$/;
+const CDP_CTRL = 2;
+
+function ctrlKey(char: string): KeyEvent[] {
+  const letter = String.fromCharCode(char.charCodeAt(0) + 0x60);
+  const keyCode = char.charCodeAt(0) + 0x40;
+  const base = { key: letter, code: `Key${letter.toUpperCase()}`, windowsVirtualKeyCode: keyCode, modifiers: CDP_CTRL };
+  return [{ type: "rawKeyDown", ...base }, { type: "keyUp", ...base }];
+}
 
 export function keyEvents(input: Input): KeyEvent[] {
   if (input.type === "sequence") {
@@ -171,6 +180,7 @@ export function keyEvents(input: Input): KeyEvent[] {
   }
   const { char } = input;
   if (CHAR_KEYS[char]) return CHAR_KEYS[char];
+  if (CTRL_LETTER.test(char)) return ctrlKey(char);
   if (CONTROL.test(char)) return [];
   return [
     { type: "keyDown", key: char, text: char },

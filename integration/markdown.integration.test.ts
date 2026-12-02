@@ -8,7 +8,8 @@ import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
 import type { ScreencastEvents } from "../src/html/app.ts";
 import { resolveFrameGeometry } from "../src/html/geometry.ts";
-import { MarkdownPage, writeShell } from "../src/html/markdown.ts";
+import { keyEvents } from "../src/html/input.ts";
+import { MarkdownPage } from "../src/html/markdown.ts";
 import { launchOptions } from "../src/html/page.ts";
 
 const exe = await resolveExecutable();
@@ -54,7 +55,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   let dir: string;
   let docs: string;
   let mdPath: string;
-  let shellUrl: string;
+  let mdUrl: string;
   let chrome: Chrome;
   let browserPage: BrowserPage;
   let page: MarkdownPage;
@@ -62,17 +63,13 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   before(async () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-markdown-")));
     docs = join(dir, "docs");
-    const work = join(dir, "work");
     mkdirSync(docs);
-    mkdirSync(work);
     mdPath = join(docs, "doc.md");
     writeFileSync(mdPath, "# start\n");
-    const shellPath = join(work, "shell.html");
-    shellUrl = pathToFileURL(shellPath).href;
-    await writeShell(shellPath, docs);
+    mdUrl = pathToFileURL(mdPath).href;
     chrome = new Chrome(exe!);
     browserPage = await chrome.launch(launchOptions(SCALE));
-    page = await MarkdownPage.open(browserPage, { shellPath, mdPath }, PANE, "light", events);
+    page = await MarkdownPage.open(browserPage, mdPath, PANE, "light", events);
   });
 
   after(async () => {
@@ -80,21 +77,27 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  const shownUrl = () => browserPage.url().replace(/#.*/, "");
   const text = () => browserPage.evaluate(() => document.querySelector("article")!.textContent!);
   const scrolled = () => browserPage.evaluate(() => scrollY);
   const detailsOpen = () => browserPage.evaluate(() => document.querySelector("details")!.open);
   const painted = () => browserPage.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
 
   async function show(markdown: string): Promise<void> {
-    writeFileSync(mdPath, markdown);
     await page.setTheme("light");
-    await page.scroll({ kind: "top" });
+    await save("");
+    await save(markdown);
+    await press("g");
     follows.length = 0;
   }
 
   async function save(markdown: string): Promise<void> {
     writeFileSync(mdPath, markdown);
     await page.reload();
+  }
+
+  async function press(char: string): Promise<void> {
+    for (const event of keyEvents({ type: "char", char })) await page.key(event);
   }
 
   async function openDetails(): Promise<void> {
@@ -108,35 +111,8 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
 
   const marked = () =>
     browserPage.evaluate(() =>
-      Array.from(document.querySelectorAll(".mdpx-block"), (w) => getComputedStyle(w, "::before").backgroundColor !== "rgba(0, 0, 0, 0)"),
+      Array.from(document.querySelector("article")!.children, (block) => getComputedStyle(block).boxShadow !== "none"),
     );
-
-  test("wrapping each block leaves GitHub's layout exactly as it was, and a block marked as changed keeps it", async () => {
-    copyFileSync(fixture("red.png"), join(docs, "red.png"));
-    const sample = readFileSync(fixture("sample.md"), "utf8");
-    const layout = () =>
-      browserPage.evaluate(() => {
-        const wrapped = document.querySelector("article.markdown-body")!;
-        const plain = wrapped.cloneNode(true) as HTMLElement;
-        for (const w of Array.from(plain.querySelectorAll(":scope > .mdpx-block"))) w.replaceWith(...Array.from(w.childNodes));
-        Object.assign(plain.style, { position: "absolute", top: "0", left: "0", right: "0" });
-        document.body.appendChild(plain);
-        const firsts = Array.from(wrapped.children, (w) => w.firstElementChild!);
-        const top = (e: Element, root: Element) => e.getBoundingClientRect().top - root.getBoundingClientRect().top;
-        const drifts = firsts.map((e, i) => Math.abs(top(e, wrapped) - top(plain.children[i]!, plain)));
-        const heights = Math.abs(wrapped.getBoundingClientRect().height - plain.getBoundingClientRect().height);
-        plain.remove();
-        return { blocks: firsts.length, drift: Math.max(heights, ...drifts) };
-      });
-    await show(sample);
-    await until(() => browserPage.evaluate(() => document.querySelector(".mermaid svg") !== null && document.querySelector("img")!.complete), 15000);
-    const shown = await layout();
-    assert.ok(shown.blocks > 10);
-    assert.equal(shown.drift, 0);
-    await save(sample.replace("Paragraph text", "Edited text"));
-    assert.ok((await marked()).includes(true));
-    assert.equal((await layout()).drift, 0);
-  });
 
   test("math, alerts and the article's width are styled as on GitHub", async () => {
     await show("$E = mc^2$\n\n> [!NOTE]\n> body\n");
@@ -160,11 +136,11 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   test("moving a diagram to another place in the file keeps the one already drawn", async () => {
     const diagram = "```mermaid\ngraph TD; A-->B\n```";
     await show(`intro\n\n${diagram}\n\noutro`);
-    await until(() => browserPage.evaluate(() => document.querySelector(".mermaid svg") !== null), 15000);
-    await browserPage.evaluate(() => void ((document.querySelector(".mermaid svg") as unknown as { kept: boolean }).kept = true));
+    await until(() => browserPage.evaluate(() => document.querySelector(".mermaid > svg") !== null), 15000);
+    await browserPage.evaluate(() => void ((document.querySelector(".mermaid > svg") as unknown as { kept: boolean }).kept = true));
     await save(`${diagram}\n\nintro\n\noutro`);
-    assert.equal(await browserPage.evaluate(() => document.querySelector("article")!.firstElementChild!.querySelector(".mermaid") !== null), true);
-    assert.equal(await browserPage.evaluate(() => (document.querySelector(".mermaid svg") as unknown as { kept?: boolean })?.kept), true);
+    assert.equal(await browserPage.evaluate(() => document.querySelector("article")!.firstElementChild!.matches(".mermaid")), true);
+    assert.equal(await browserPage.evaluate(() => (document.querySelector(".mermaid > svg") as unknown as { kept?: boolean })?.kept), true);
   });
 
   test("a save replaces only the blocks that changed, so a details the reader opened stays open, and the change is painted", async () => {
@@ -176,6 +152,32 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     assert.equal(await detailsOpen(), true);
     assert.equal(await sameDetails(), true);
     await until(() => frames.length > 0);
+  });
+
+  test("a tag left open takes in no more of the file than the browser's own parsing gives it", async () => {
+    const body = (last: string) => `<p>left open\n\none\n\ntwo\n\n${last}`;
+    await show(body("three"));
+    const blocks = () => browserPage.evaluate(() => Array.from(document.querySelector("article")!.children, (block) => block.textContent!.trim()));
+    assert.deepEqual(await blocks(), ["left open", "one", "two", "three"]);
+    await save(body("three, edited"));
+    assert.deepEqual(await marked(), [false, false, false, true]);
+  });
+
+  test("white space between inline elements at the top level is kept, also by a save", async () => {
+    const images = `<img src="a.svg" alt="a">\n<img src="b.svg" alt="b">\n\n`;
+    const between = () => browserPage.evaluate(() => document.querySelector("img")!.nextSibling!.textContent);
+    await show(`${images}text`);
+    assert.equal(await between(), "\n");
+    await save(`${images}edited`);
+    assert.equal(await between(), "\n");
+  });
+
+  test("meta tags in the file cannot redirect the page", async () => {
+    await show('<meta http-equiv="refresh" content="0;url=other.html">\n\n<<meta>meta http-equiv="refresh" content="0;url=other.html">\n\nkept');
+    assert.equal(await browserPage.evaluate(() => document.querySelectorAll("article meta").length), 0);
+    assert.ok((await text()).includes("kept"));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([shownUrl(), blocked], [mdUrl, []]);
   });
 
   test("text added above the view keeps what the reader is looking at in place", async () => {
@@ -198,18 +200,8 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     assert.deepEqual(await marked(), [false, false, false]);
     await save("first\n\nsecond, edited\n\nthird\n\nadded");
     assert.deepEqual(await marked(), [false, true, false, true]);
-    const bar = await browserPage.evaluate(() => {
-      const [article, block] = [document.querySelector("article")!, document.querySelectorAll(".mdpx-block")[1]!];
-      const style = getComputedStyle(block, "::before");
-      return {
-        left: block.getBoundingClientRect().left + parseFloat(style.left) - article.getBoundingClientRect().left,
-        height: parseFloat(style.height),
-        blockHeight: block.getBoundingClientRect().height,
-      };
-    });
-    assert.ok(bar.left >= 0);
-    assert.ok(bar.left < 32);
-    assert.equal(bar.height, bar.blockHeight);
+    const shadow = await browserPage.evaluate(() => getComputedStyle(document.querySelector("article")!.children[1]!).boxShadow);
+    assert.equal(shadow, "rgb(255, 255, 255) -12px 0px 0px 0px, rgb(47, 129, 247) -16px 0px 0px 0px");
     await until(async () => (await marked()).every((m) => !m), 3000);
   });
 
@@ -243,22 +235,22 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   test("Ctrl-D and Ctrl-U move by half the view, G goes to the end, and g back to the top", async () => {
     await show(paragraphs(0, 120));
     const half = await browserPage.evaluate(() => Math.floor(document.documentElement.clientHeight / 2));
-    await page.scroll({ kind: "halfpage", dir: 1 });
-    await page.scroll({ kind: "halfpage", dir: 1 });
+    await press("\x04");
+    await press("\x04");
     assert.ok(Math.abs((await scrolled()) - 2 * half) < 1);
-    await page.scroll({ kind: "halfpage", dir: -1 });
+    await press("\x15");
     assert.ok(Math.abs((await scrolled()) - half) < 1);
-    await page.scroll({ kind: "bottom" });
+    await press("G");
     assert.equal(await atEnd(), true);
     await followed(true);
-    await page.scroll({ kind: "top" });
+    await press("g");
     assert.equal(await scrolled(), 0);
     await followed(false);
   });
 
   test("after G the end stays in view as saves add to the file, and as an image and a diagram grow it after the save", async () => {
     await show(paragraphs(0, 120));
-    await page.scroll({ kind: "bottom" });
+    await press("G");
     await followed(true);
     await save(paragraphs(0, 160));
     assert.equal(await atEnd(), true);
@@ -273,14 +265,14 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
 
   test("the wheel up, a key that scrolls up and a click stop following; a scroll down that reaches the end starts it", async () => {
     await show(paragraphs(0, 120));
-    await page.scroll({ kind: "bottom" });
+    await press("G");
     await followed(true);
     await page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: -200 });
     await followed(false);
     await save(paragraphs(0, 160));
     assert.equal(await atEnd(), false);
 
-    while (!(await atEnd())) await page.scroll({ kind: "halfpage", dir: 1 });
+    while (!(await atEnd())) await press("\x04");
     await followed(true);
     await settles(async () => {
       await page.key({ type: "rawKeyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
@@ -300,7 +292,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     await settles(() => page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: 100000 }));
     assert.equal(await atEnd(), true);
     await save(paragraphs(0, 121));
-    await page.scroll({ kind: "top" });
+    await press("g");
     await page.mouse({ type: "mouseMoved", x: 200, y: 50, button: "none", buttons: 0 });
     await page.mouse({ type: "mousePressed", x: 200, y: 50, button: "left", buttons: 1, clickCount: 1 });
     await page.mouse({ type: "mouseReleased", x: 200, y: 50, button: "left", buttons: 0, clickCount: 1 });
@@ -331,36 +323,6 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
       const fill = await nodeFill();
       return fill !== null && luminance(fill) < 128;
     }, 15000);
-  });
-
-  test("both styles stay loaded, so t switches between them with no frame painted between the two", async () => {
-    await show("| a |\n| --- |\n| b |");
-    const bothLoaded = () =>
-      browserPage.evaluate(() => Array.from(document.querySelectorAll<HTMLLinkElement>("link[id^=mdpx-]"), (l) => l.sheet !== null));
-    assert.deepEqual(await bothLoaded(), [true, true]);
-    type Watch = { unstyled: number; watching: boolean };
-    await browserPage.evaluate(() => {
-      const w = window as unknown as Watch;
-      w.unstyled = 0;
-      w.watching = true;
-      const check = () => {
-        if (!w.watching) return;
-        if (getComputedStyle(document.querySelector("table")!).display !== "block") w.unstyled++;
-        requestAnimationFrame(check);
-      };
-      requestAnimationFrame(check);
-    });
-    for (const theme of ["dark", "light", "dark", "light"] as const) {
-      await page.setTheme(theme);
-      assert.deepEqual(await bothLoaded(), [true, true]);
-    }
-    await painted();
-    const unstyled = await browserPage.evaluate(() => {
-      const w = window as unknown as Watch;
-      w.watching = false;
-      return w.unstyled;
-    });
-    assert.equal(unstyled, 0);
   });
 
   test("a details the reader opened stays open when its own text is edited, and when t changes the code inside it", async () => {
@@ -429,21 +391,33 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     await until(async () => (await width()) === 80);
   });
 
+  test("an image Node cannot turn into a path is shown by the browser as it is", async () => {
+    const sources = ["100%.png", "file://otherhost/x.png", "http://[broken"];
+    await show(sources.map((src) => `<img src="${src}">`).join("\n\n") + "\n\nafter\n");
+    assert.equal(await browserPage.evaluate(() => document.querySelectorAll("img").length), sources.length);
+    assert.ok((await text()).includes("after"));
+  });
+
   test("a link to a fragment scrolls to its target or stays put, and the page keeps showing the file", async () => {
     await show(`[to target](#target) [missing](#missing) [top](#)\n\n${paragraphs(0, 80)}\n\n<a id="target"></a>Target`);
     await browserPage.click('a[href="#target"]');
     await until(async () => (await scrolled()) > 0);
-    assert.equal(browserPage.url(), shellUrl);
+    assert.equal(shownUrl(), mdUrl);
 
     await browserPage.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
     await browserPage.click('a[href="#missing"]');
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(await scrolled(), 0);
 
+    await browserPage.evaluate(() => document.querySelector('a[href="#target"]')!.setAttribute("target", "_blank"));
+    await browserPage.click('a[href="#target"]');
+    await until(async () => (await scrolled()) > 0);
+    assert.equal(shownUrl(), mdUrl);
+
     await browserPage.evaluate(() => scrollTo({ top: 10, behavior: "instant" }));
     await browserPage.click('a[href="#"]');
     await until(async () => (await scrolled()) === 0);
-    assert.equal(browserPage.url(), shellUrl);
+    assert.equal(shownUrl(), mdUrl);
 
     await save("after the links");
     assert.ok((await text()).includes("after the links"));
@@ -456,6 +430,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
       ['<a href="sub/メモ 1.md">same window</a>', "sub/メモ 1.md"],
       ['<a href="sub/メモ 1.md#part" target="_blank">new window</a>', "sub/メモ 1.md"],
       ['<a href="missing.txt">missing</a>', "missing.txt"],
+      ['<a href="doc.md?again">the file itself</a>', "doc.md"],
       ['<a href="../above.md">above</a>', "../above.md"],
       ['<a href="./">directory</a>', "."],
       ['<a href="https://example.com/a%20b">site</a>', "https://example.com/a%20b"],
@@ -466,7 +441,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
       await (await browserPage.$$("article a"))[i]!.click();
       await until(() => blocked.length > 0);
       assert.deepEqual(blocked, [named]);
-      assert.equal(browserPage.url(), shellUrl);
+      assert.equal(shownUrl(), mdUrl);
     }
     await save("saved after the links");
     assert.ok((await text()).includes("saved after the links"));

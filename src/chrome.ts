@@ -33,7 +33,7 @@ export function findOnPath(names: readonly string[], pathEnv: string): string | 
 
 const SCRIPT_HEAD_BYTES = 4096;
 
-/** Snap gives Chromium a private /tmp, so it could not open the page mdpx writes there. */
+/** Snap keeps Chromium from most files outside the home directory, and gives it a /tmp of its own. */
 function isSnap(executable: string): boolean {
   const real = realpathSync(executable);
   if (basename(real) === "snap") return true;

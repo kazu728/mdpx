@@ -206,7 +206,12 @@ describe("keyEvents", () => {
     ]);
   });
 
+  test("Ctrl with a letter is pressed as such", () => {
+    const base = { key: "d", code: "KeyD", windowsVirtualKeyCode: 68, modifiers: 2 };
+    assert.deepEqual(keys("\x04"), [[{ type: "rawKeyDown", ...base }, { type: "keyUp", ...base }]]);
+  });
+
   test("other control keys and sequences are not given to the page", () => {
-    assert.deepEqual(keys("\x01", "\n", `${ESC}[H`, `${ESC}[3~`, `${ESC}OP`, `${ESC}[Z`, sgr(0, 1, 2)), Array(7).fill([]));
+    assert.deepEqual(keys("\x00", "\x1f", `${ESC}[H`, `${ESC}[3~`, `${ESC}OP`, `${ESC}[Z`, sgr(0, 1, 2)), Array(7).fill([]));
   });
 });

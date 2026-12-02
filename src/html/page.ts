@@ -2,7 +2,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { CDPSession, Dialog, Frame, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
-import type { Theme } from "../theme.ts";
 import { pngFits, type FrameGeometry } from "./geometry.ts";
 import { retryThroughHandover } from "./handover.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
@@ -12,6 +11,8 @@ import { stepSelectByArrows } from "./select.ts";
 const WORLD = "mdpx";
 const RESTORE_QUIET_MS = 3000;
 const FOCUS_ANSWER_MS = 200;
+
+export type Theme = "light" | "dark";
 
 export type DialogType = Protocol.Page.DialogType;
 
@@ -43,6 +44,29 @@ export function filePath(url: string): string | null {
   }
 }
 
+export interface Shell {
+  html: string;
+  contentSecurityPolicy: string;
+}
+
+export interface Content {
+  /** Whether the page may show a URL. */
+  shows(url: string): boolean;
+  /** Served once in place of the file the page opens, which then stays the only one. */
+  shell?: Shell;
+}
+
+function fulfillment({ html, contentSecurityPolicy }: Shell): Omit<Protocol.Fetch.FulfillRequestRequest, "requestId"> {
+  return {
+    responseCode: 200,
+    responseHeaders: [
+      { name: "Content-Type", value: "text/html; charset=utf-8" },
+      { name: "Content-Security-Policy", value: contentSecurityPolicy },
+    ],
+    body: Buffer.from(html).toString("base64"),
+  };
+}
+
 /**
  * Keeps the page on the URLs it may show. Navigations of the main frame elsewhere are aborted, which
  * leaves the page as it was. A new window is closed at once; one for a URL the page may show opens in
@@ -51,7 +75,7 @@ export function filePath(url: string): string | null {
 async function guardNavigation(
   page: BrowserPage,
   session: CDPSession,
-  shows: (url: string) => boolean,
+  { shows, shell }: Content,
   blocked: (url: string) => void,
   closed: () => void,
 ): Promise<void> {
@@ -60,15 +84,19 @@ async function guardNavigation(
   const { frameTree } = await session.send("Page.getFrameTree");
   const mainFrameId = frameTree.frame.id;
   const popups = new Set<string>();
+  let served = false;
 
   browser.on("Fetch.requestPaused", ({ requestId, frameId, request }) => {
     const main = frameId === mainFrameId;
-    const allowed = main ? shows(request.url) : !popups.has(frameId);
+    const allowed = main ? shows(request.url) && !served : !popups.has(frameId);
+    const reply = () => {
+      if (!allowed) return browser.send("Fetch.failRequest", { requestId, errorReason: "Aborted" });
+      if (!main || !shell) return browser.send("Fetch.continueRequest", { requestId });
+      served = true;
+      return browser.send("Fetch.fulfillRequest", { requestId, ...fulfillment(shell) });
+    };
     if (main && !allowed) blocked(request.url);
-    const reply = allowed
-      ? browser.send("Fetch.continueRequest", { requestId })
-      : browser.send("Fetch.failRequest", { requestId, errorReason: "Aborted" });
-    reply.catch(() => {});
+    reply().catch(() => {});
   });
 
   browser.on("Target.targetCreated", ({ targetInfo: opened }) => {
@@ -184,7 +212,7 @@ export class HtmlPage {
     geometry: FrameGeometry,
     theme: Theme,
     events: PageEvents,
-    shows: (url: string) => boolean = isFile,
+    content: Content = { shows: isFile },
   ): Promise<HtmlPage> {
     const session = await page.createCDPSession();
     const html = new HtmlPage(page, session, geometry, (png) => events.frame(png));
@@ -197,7 +225,7 @@ export class HtmlPage {
     await session.send("Page.enable");
     // Once a new window has been opened, Chrome sends frames of the headless window's own size
     // instead of the viewport's, until the viewport is set again.
-    await guardNavigation(page, session, shows, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
+    await guardNavigation(page, session, content, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
     await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stepSelectByArrows})()`, worldName: WORLD });
     await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stopBounce})()`, worldName: WORLD });
     await html.setViewport();

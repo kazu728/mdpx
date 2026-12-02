@@ -4,8 +4,7 @@ import { build } from "esbuild";
 
 const OUT = "dist";
 const ASSETS = {
-  "github-markdown-light.css": "node_modules/github-markdown-css/github-markdown-light.css",
-  "github-markdown-dark.css": "node_modules/github-markdown-css/github-markdown-dark.css",
+  "github-markdown.css": "node_modules/github-markdown-css/github-markdown.css",
   "katex.min.css": "node_modules/katex/dist/katex.min.css",
   "mermaid.min.js": "node_modules/mermaid/dist/mermaid.min.js",
 };

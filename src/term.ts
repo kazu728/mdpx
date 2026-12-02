@@ -12,13 +12,7 @@ const SHOW_CURSOR = `${ESC}[?25h`;
 // CSI 2J wipes stored kitty images; only safe before the first transfer. Later frames use CSI 0J.
 const CLEAR_SCREEN = `${ESC}[2J`;
 
-export type ScrollDelta = { kind: "halfpage"; dir: 1 | -1 } | { kind: "top" } | { kind: "bottom" };
-
-export type Key =
-  | { type: "quit" }
-  | { type: "theme" }
-  | { type: "scroll"; delta: ScrollDelta }
-  | { type: "input"; input: Input };
+export type Key = { type: "quit" } | { type: "theme" } | { type: "input"; input: Input };
 
 export type Input = { type: "char"; char: string } | { type: "sequence"; params: string; final: string };
 

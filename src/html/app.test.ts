@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
 import type { ScreenSize } from "../geometry.ts";
-import { deleteAll } from "../kitty.ts";
-import { Term, type Controls, type Key, type ScrollDelta } from "../term.ts";
+import { Term, type Key } from "../term.ts";
 import { FakeTerminal } from "../test-terminal.ts";
-import type { Theme } from "../theme.ts";
 import { HtmlApp, htmlControls, type ScreencastEvents, type ScreencastPage } from "./app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
-import { markdownControls } from "./markdown.ts";
+import type { Theme } from "./page.ts";
 import { fakePng } from "./test-png.ts";
 
 const ESC = "\x1b";
@@ -32,17 +30,6 @@ describe("htmlControls", () => {
       { type: "quit" },
     ]);
   });
-
-  test("the mouse reports every move in pixels while the page is shown, and alternate scroll stays off", () => {
-    const terminal = new FakeTerminal();
-    const { written } = terminal;
-    const term = new Term(htmlControls, terminal.stdin, terminal.stdout);
-    term.enterAltScreen();
-    assert.equal(written.join(""), `${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[?1016h${ESC}[?25l${ESC}[2J`);
-    written.length = 0;
-    term.restore();
-    assert.equal(written.join(""), `${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
-  });
 });
 
 class Deferred<T> {
@@ -54,18 +41,13 @@ class Deferred<T> {
   });
 }
 
-function setup({
-  screen = { cols: 104, rows: 33 } as ScreenSize,
-  path = PATH,
-  pagePath = path,
-  controls = htmlControls,
-}: { screen?: ScreenSize; path?: string; pagePath?: string; controls?: Controls } = {}) {
+function setup({ screen = { cols: 104, rows: 33 } as ScreenSize, path = PATH }: { screen?: ScreenSize; path?: string } = {}) {
   const state = { screen, shuttingDown: false };
   const writes: string[] = [];
   const frames: string[] = [];
   const opened = new Deferred<ScreencastPage>();
   const resizes: { geometry: FrameGeometry; done: Deferred<void> }[] = [];
-  const input: (MouseEvent | KeyEvent | Theme | ScrollDelta)[] = [];
+  const input: (MouseEvent | KeyEvent | Theme)[] = [];
   const reloads: Deferred<void>[] = [];
   const failures: unknown[] = [];
   const answers: Deferred<boolean>[] = [];
@@ -80,7 +62,6 @@ function setup({
     },
     cell: CELL,
     path,
-    pagePath,
     frameBytes: null,
     open: (geometry, theme, e) => {
       openedAt = geometry;
@@ -108,7 +89,6 @@ function setup({
     },
     mouse: async (event) => void input.push(event),
     key: async (event) => void input.push(event),
-    scroll: async (delta) => void input.push(delta),
     reload: () => {
       const done = new Deferred<void>();
       reloads.push(done);
@@ -122,7 +102,7 @@ function setup({
   };
   const type = (s: string) => {
     const terminal = new FakeTerminal();
-    const term = new Term(controls, terminal.stdin, terminal.stdout);
+    const term = new Term(htmlControls, terminal.stdin, terminal.stdout);
     term.enableInput();
     term.onKey((k) => app.key(k));
     terminal.type(s);
@@ -277,7 +257,7 @@ describe("HtmlApp", () => {
     t.page.key = (event) => (event.type === "keyUp" ? landed.promise : key(event));
     t.type(`a${ESC}[<0;100;60M`);
     t.type(`t${ESC}[<0;100;60mb`);
-    assert.deepEqual(t.input.map((e) => (typeof e === "string" || "kind" in e ? e : e.type)), ["keyDown", "mousePressed"]);
+    assert.deepEqual(t.input.map((e) => (typeof e === "string" ? e : e.type)), ["keyDown", "mousePressed"]);
     await t.settle();
     assert.equal(t.answers.length, 0);
     landed.resolve();
@@ -293,23 +273,8 @@ describe("HtmlApp", () => {
     ]);
   });
 
-  test("a scroll key reaches the page once the input before it has landed, and the input after it waits", async () => {
-    const t = setup({ controls: markdownControls });
-    t.opened.resolve(t.page);
-    await t.settle();
-    const landed = new Deferred<void>();
-    const key = t.page.key;
-    t.page.key = (event) => (event.type === "keyUp" ? landed.promise : key(event));
-    t.type("aGb");
-    await t.settle();
-    assert.deepEqual(t.input, [{ type: "keyDown", key: "a", text: "a" }]);
-    landed.resolve();
-    await t.settle();
-    assert.deepEqual(t.input.slice(1), [{ kind: "bottom" }, { type: "keyDown", key: "b", text: "b" }]);
-  });
-
   test("the status line says follow while the page follows the end, until the page moves to another document", () => {
-    const t = setup({ path: "/tmp/docs/README.md", pagePath: "/tmp/out/shell.html" });
+    const t = setup({ path: "/tmp/docs/README.md" });
     t.events().following(true);
     assert.ok(t.writes.at(-1)!.includes(`${ESC}[7mREADME.md  follow `));
     t.events().following(false);
@@ -388,25 +353,6 @@ describe("HtmlApp", () => {
     t.app.fileChanged();
     await t.settle();
     assert.equal(t.reloads.length, 1);
-  });
-
-  test("a file shown through a page of its own is named on the status line, and its saves reach the page while it shows that page", async () => {
-    const t = setup({ path: "/tmp/docs/README.md", pagePath: "/tmp/out/shell.html" });
-    assert.ok(t.writes.join("").includes(`${ESC}[7mREADME.md `));
-    t.opened.resolve(t.page);
-    t.events().navigated("file:///tmp/out/shell.html");
-    assert.ok(t.writes.at(-1)!.includes(`${ESC}[7mREADME.md `));
-    t.app.fileChanged();
-    await t.settle();
-    assert.equal(t.reloads.length, 1);
-    t.reloads[0]!.resolve();
-    t.events().navigated("file:///tmp/docs/README.md");
-    assert.ok(t.writes.at(-1)!.includes(`${ESC}[7mREADME.md `));
-    t.app.fileChanged();
-    await t.settle();
-    assert.equal(t.reloads.length, 1);
-    t.events().navigated("file:///tmp/docs/guide.html");
-    assert.ok(t.writes.at(-1)!.includes(`${ESC}[7mguide.html `));
   });
 
   test("a page that fails to open or resize ends the session", async () => {
