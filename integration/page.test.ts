@@ -21,6 +21,7 @@ const CELL = { cellWpx: 14, cellHpx: 31 };
 const SCREEN = { cols: 104, rows: 33 };
 const PANE = resolveFrameGeometry(SCREEN, CELL, SCALE, null);
 const ESC = "\x1b";
+const STALL_CHECK_MS = 1200;
 const PNG_IHDR_WIDTH_OFFSET = 16;
 const PNG_IHDR_HEIGHT_OFFSET = 20;
 
@@ -231,6 +232,7 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
   for (const [cause, act] of restarters) {
     test(`once Chrome stops sending frames, they come again after ${cause}, showing the page as it is`, async () => {
       await show(fixture("links.html"), PANE);
+      await sleep(STALL_CHECK_MS);
       await (page as unknown as { session: CDPSession }).session.send("Page.stopScreencast");
       await sleep(300);
       const frames = seen.frames.length;
