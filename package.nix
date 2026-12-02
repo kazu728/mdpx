@@ -8,7 +8,7 @@ buildNpmPackage {
 
   nodejs = nodejs_26;
 
-  npmDepsHash = "sha256-tkxY4BJNGH8rcY87Vdr516oZARVVEpRbqamXnlAcfQg=";
+  npmDepsHash = "sha256-EY43l3WmlJ9DT+IMsl68EI8pClKy5W26EMdcNiUWzpE=";
 
   doInstallCheck = true;
   installCheckPhase = ''
