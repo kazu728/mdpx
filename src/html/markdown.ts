@@ -301,8 +301,6 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
 <style>
   html, body { margin: 0; padding: 0; }
   html { background: ${PAGE_BACKGROUND.light}; }
-  /* A wheel turned past the end leaves Chrome a bounce to play, which the next click sets off. */
-  html { overscroll-behavior: none; }
   .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
   .markdown-body > .mdpx-block:first-child > :first-child { margin-top: 0 !important; }
   .markdown-body > .mdpx-block:last-child > :last-child { margin-bottom: 0 !important; }

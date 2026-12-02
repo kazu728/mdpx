@@ -110,6 +110,17 @@ function frameTakesText(frame: Frame, main: boolean): Promise<boolean> {
   return Promise.race([answer, sleep(FOCUS_ANSWER_MS, main)]);
 }
 
+/**
+ * A wheel turned past the end leaves Chrome a bounce to play, which moves the page at the next click
+ * once a script has scrolled it elsewhere. In a frame this would also keep the wheel from the page around it.
+ */
+function stopBounce(): void {
+  if (window !== window.top) return;
+  const style = new CSSStyleSheet();
+  style.replaceSync(":where(:root) { overscroll-behavior: none }");
+  document.adoptedStyleSheets.push(style);
+}
+
 function closeDialog(dialog: Dialog, events: PageEvents): void {
   const reply = ACCEPTED_DIALOGS.has(dialog.type()) ? dialog.accept() : dialog.dismiss();
   reply.catch(() => {});
@@ -182,6 +193,7 @@ export class HtmlPage {
     // instead of the viewport's, until the viewport is set again.
     await guardNavigation(page, session, shows, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
     await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stepSelectByArrows})()`, worldName: WORLD });
+    await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stopBounce})()`, worldName: WORLD });
     await html.setViewport();
     await html.emulateTheme(theme);
     const { errorText } = await session.send("Page.navigate", { url });
