@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
@@ -11,6 +11,8 @@ import { MarkdownPage, writeShell } from "../src/html/markdown.ts";
 import { launchOptions } from "../src/html/page.ts";
 
 const exe = await resolveExecutable();
+
+const fixture = (name: string) => resolve(import.meta.dir, "fixtures", name);
 
 const SCALE = 2;
 const CELL = { cellWpx: 14, cellHpx: 31 };
@@ -104,6 +106,67 @@ describe.skipIf(!exe)("markdown page", () => {
   const sameDetails = () =>
     browserPage.evaluate(() => (document.querySelector("details") as unknown as { kept?: boolean }).kept === true);
 
+  const marked = () =>
+    browserPage.evaluate(() =>
+      Array.from(document.querySelectorAll(".mdpx-block"), (w) => getComputedStyle(w, "::before").backgroundColor !== "rgba(0, 0, 0, 0)"),
+    );
+
+  test("wrapping each block leaves GitHub's layout exactly as it was, and a block marked as changed keeps it", async () => {
+    copyFileSync(fixture("red.png"), join(docs, "red.png"));
+    const sample = readFileSync(fixture("sample.md"), "utf8");
+    const layout = () =>
+      browserPage.evaluate(() => {
+        const wrapped = document.querySelector("article.markdown-body")!;
+        const plain = wrapped.cloneNode(true) as HTMLElement;
+        for (const w of Array.from(plain.querySelectorAll(":scope > .mdpx-block"))) w.replaceWith(...Array.from(w.childNodes));
+        Object.assign(plain.style, { position: "absolute", top: "0", left: "0", right: "0" });
+        document.body.appendChild(plain);
+        const firsts = Array.from(wrapped.children, (w) => w.firstElementChild!);
+        const top = (e: Element, root: Element) => e.getBoundingClientRect().top - root.getBoundingClientRect().top;
+        const drifts = firsts.map((e, i) => Math.abs(top(e, wrapped) - top(plain.children[i]!, plain)));
+        const heights = Math.abs(wrapped.getBoundingClientRect().height - plain.getBoundingClientRect().height);
+        plain.remove();
+        return { blocks: firsts.length, drift: Math.max(heights, ...drifts) };
+      });
+    await show(sample);
+    await until(() => browserPage.evaluate(() => document.querySelector(".mermaid svg") !== null && document.querySelector("img")!.complete), 15000);
+    const shown = await layout();
+    expect(shown.blocks).toBeGreaterThan(10);
+    expect(shown.drift).toBe(0);
+    await save(sample.replace("Paragraph text", "Edited text"));
+    expect(await marked()).toContain(true);
+    expect((await layout()).drift).toBe(0);
+  }, 30000);
+
+  test("math, alerts and the article's width are styled as on GitHub", async () => {
+    await show("$E = mc^2$\n\n> [!NOTE]\n> body\n");
+    const style = await browserPage.evaluate(() => ({
+      math: getComputedStyle(document.querySelector(".katex-html > *")!).position,
+      alert: getComputedStyle(document.querySelector(".markdown-alert")!).borderLeftStyle,
+    }));
+    expect(style).toEqual({ math: "relative", alert: "solid" });
+
+    await page.resize(resolveFrameGeometry({ cols: 300, rows: 33 }, CELL, SCALE, null));
+    const box = await browserPage.evaluate(() => {
+      const r = document.querySelector("article")!.getBoundingClientRect();
+      return { width: r.width, left: r.left, right: document.documentElement.clientWidth - r.right };
+    });
+    expect(box.width).toBe(980);
+    expect(box.left).toBeGreaterThan(0);
+    expect(Math.abs(box.left - box.right)).toBeLessThanOrEqual(1);
+    await page.resize(PANE);
+  }, 30000);
+
+  test("moving a diagram to another place in the file keeps the one already drawn", async () => {
+    const diagram = "```mermaid\ngraph TD; A-->B\n```";
+    await show(`intro\n\n${diagram}\n\noutro`);
+    await until(() => browserPage.evaluate(() => document.querySelector(".mermaid svg") !== null), 15000);
+    await browserPage.evaluate(() => void ((document.querySelector(".mermaid svg") as unknown as { kept: boolean }).kept = true));
+    await save(`${diagram}\n\nintro\n\noutro`);
+    expect(await browserPage.evaluate(() => document.querySelector("article")!.firstElementChild!.querySelector(".mermaid") !== null)).toBe(true);
+    expect(await browserPage.evaluate(() => (document.querySelector(".mermaid svg") as unknown as { kept?: boolean })?.kept)).toBe(true);
+  }, 30000);
+
   test("a save replaces only the blocks that changed, so a details the reader opened stays open, and the change is painted", async () => {
     await show(`${DETAILS}\n\nBefore`);
     await openDetails();
@@ -129,11 +192,6 @@ describe.skipIf(!exe)("markdown page", () => {
     expect(Math.abs((await top("Paragraph 60")) - before)).toBeLessThan(1);
     expect(await scrolled()).toBeGreaterThan(scrolledBefore);
   }, 30000);
-
-  const marked = () =>
-    browserPage.evaluate(() =>
-      Array.from(document.querySelectorAll(".mdpx-block"), (w) => getComputedStyle(w, "::before").backgroundColor !== "rgba(0, 0, 0, 0)"),
-    );
 
   test("a save marks the blocks it changed for a moment, in the margin left of them", async () => {
     await show("first\n\nsecond\n\nthird");

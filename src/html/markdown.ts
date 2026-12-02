@@ -53,7 +53,7 @@ export const markdownControls: Controls = { modes: htmlControls.modes, keymap: m
 declare global {
   interface Window {
     __mdpxDocument?: {
-      sync(blocks: readonly Block[], theme: Theme, mark: boolean): Promise<boolean>;
+      sync(blocks: Block[], theme: Theme, mark: boolean): Promise<boolean>;
       scroll(delta: ScrollDelta): boolean;
     };
   }
@@ -306,7 +306,7 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
   .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
   .markdown-body > .mdpx-block:first-child > :first-child { margin-top: 0 !important; }
   .markdown-body > .mdpx-block:last-child > :last-child { margin-bottom: 0 !important; }
-  .markdown-body > .mdpx-block { position: relative; }
+  .markdown-body > .mdpx-changed { position: relative; }
   .markdown-body > .mdpx-changed::before { content: ""; position: absolute; left: -20px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: ${MARK_COLOR}; }
   .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; padding: 6px 0; }
 </style>
@@ -401,9 +401,9 @@ export class MarkdownPage implements ScreencastPage {
   /** A file that cannot be read, as while an editor replaces it, or a page moved to another document, is left as it is. */
   private async sync(mark: boolean): Promise<void> {
     const { mdPath, theme } = this;
-    let blocks: readonly Block[];
+    let blocks: Block[];
     try {
-      blocks = (await renderDocument(await readFile(mdPath, "utf8"), { theme, mdDir: dirname(mdPath) })).blocks;
+      blocks = await renderDocument(await readFile(mdPath, "utf8"), { theme, mdDir: dirname(mdPath) });
     } catch {
       return;
     }

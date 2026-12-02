@@ -28,11 +28,6 @@ export interface Block {
   readonly images: string;
 }
 
-export interface Doc {
-  readonly theme: Theme;
-  readonly blocks: readonly Block[];
-}
-
 const SHIKI_THEME: Record<Theme, string> = { light: "github-light", dark: "github-dark" };
 
 const LANGS = [
@@ -182,7 +177,7 @@ async function imageVersions(html: string, mdDir: string): Promise<string> {
 export async function renderDocument(
   markdown: string,
   options: { theme: Theme; mdDir: string },
-): Promise<Doc> {
+): Promise<Block[]> {
   const { highlighter, md: mdByTheme } = await getRenderer();
   const md = mdByTheme[options.theme];
   const tokens = md.parse(markdown, {});
@@ -194,7 +189,7 @@ export async function renderDocument(
   }
   if (languages.size > 0) await highlighter.loadLanguage(...languages);
 
-  const blocks = await Promise.all(
+  return Promise.all(
     groupOpenHtml(topLevelRanges(tokens)).map(async (range): Promise<Block> => {
       const html = escapeMetaTags(md.renderer.render(range, md.options));
       const images = await imageVersions(html, options.mdDir);
@@ -202,5 +197,4 @@ export async function renderDocument(
       return { key, html, images };
     }),
   );
-  return { theme: options.theme, blocks };
 }
