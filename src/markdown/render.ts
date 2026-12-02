@@ -3,29 +3,11 @@ import katex from "katex";
 import markdownit, { type MarkdownIt, type Token } from "markdown-it";
 import { githubAlerts } from "./alerts.ts";
 import taskLists from "markdown-it-task-lists";
-import {
-  bundledLanguagesInfo,
-  createHighlighter,
-  type BundledLanguage,
-  type Highlighter,
-} from "shiki";
+import { bundledLanguages, createHighlighter, type BundledLanguage, type Highlighter } from "shiki";
 
 const THEMES = { light: "github-light", dark: "github-dark" } as const;
 
-const LANGS = [
-  "bash", "c", "cpp", "css", "diff", "dockerfile", "go", "graphql", "html",
-  "java", "javascript", "json", "jsonc", "jsx", "kotlin", "lua", "make",
-  "markdown", "nix", "php", "python", "ruby", "rust", "scala", "sql", "swift",
-  "toml", "tsx", "typescript", "xml", "yaml",
-] satisfies BundledLanguage[];
-
-const languageByName = new Map<string, BundledLanguage>();
-for (const info of bundledLanguagesInfo) {
-  const names = [info.id, ...(info.aliases ?? [])];
-  if (names.some((name) => (LANGS as readonly string[]).includes(name))) {
-    for (const name of names) languageByName.set(name, info.id as BundledLanguage);
-  }
-}
+const isLanguage = (name: string): name is BundledLanguage => Object.hasOwn(bundledLanguages, name);
 
 interface Renderer {
   highlighter: Highlighter;
@@ -44,11 +26,22 @@ function fenceLanguage(token: Token): string {
   return token.info.trim().split(/\s+/g)[0]!;
 }
 
+/** As GitHub does; a style attribute would go with the file's own. */
+function alignCellsByAttribute(md: MarkdownIt): void {
+  md.core.ruler.push("align_cells", ({ tokens }) => {
+    for (const token of tokens) {
+      const align = /^text-align:(\w+)$/.exec(String(token.attrGet("style")));
+      if (align) token.attrs = [["align", align[1]!]];
+    }
+  });
+}
+
 function createMarkdown(highlighter: Highlighter): MarkdownIt {
   const md = markdownit({ html: true, linkify: true });
   md.linkify.set({ urlAuth: true });
   md.use(taskLists);
   md.use(githubAlerts);
+  md.use(alignCellsByAttribute);
   md.use(markdownItKatex.default, { katex, strict: false });
 
   const escape = md.utils.escapeHtml;
@@ -75,8 +68,8 @@ export async function renderMarkdown(markdown: string): Promise<string> {
   const languages = new Set<BundledLanguage>();
   for (const token of tokens) {
     if (token.type !== "fence") continue;
-    const language = languageByName.get(fenceLanguage(token));
-    if (language) languages.add(language);
+    const language = fenceLanguage(token);
+    if (isLanguage(language)) languages.add(language);
   }
   if (languages.size > 0) await highlighter.loadLanguage(...languages);
   return md.renderer.render(tokens, md.options, {});

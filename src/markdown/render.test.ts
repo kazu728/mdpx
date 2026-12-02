@@ -19,6 +19,12 @@ describe("renderMarkdown", () => {
     assert.match(html, /--shiki-light:#D73A49;--shiki-dark:#F97583/);
   });
 
+  test("any language Shiki knows is colored, by its name or an alias", async () => {
+    for (const lang of ["haskell", "hs", "elixir", "zig", "ts"]) {
+      assert.match(await renderMarkdown(`\`\`\`${lang}\nlet x = "y"\n\`\`\`\n`), /--shiki-light/, lang);
+    }
+  });
+
   test("a language Shiki does not know is shown without colors", async () => {
     const html = await renderMarkdown("```no-such-language\n<x>\n```\n");
     assert.match(html, /<pre class="shiki/);
@@ -44,6 +50,16 @@ describe("renderMarkdown", () => {
     } finally {
       warn.mock.restore();
     }
+  });
+
+  test("table cells are aligned by attribute, as GitHub does", async () => {
+    const html = await renderMarkdown("| a | b | c | d |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |\n");
+    assert.deepEqual(html.match(/<t[hd]\b[^>]*>/g), ["th", "td"].flatMap((cell) => [
+      `<${cell} align="left">`,
+      `<${cell} align="center">`,
+      `<${cell} align="right">`,
+      `<${cell}>`,
+    ]));
   });
 
   test("a GitHub alert has the stylesheet's classes", async () => {

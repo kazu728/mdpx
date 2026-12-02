@@ -179,6 +179,89 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     assert.deepEqual([shownUrl(), blocked], [mdUrl, []]);
   });
 
+  test("styles in the file are dropped, as on GitHub, and those of the math, the code and the tables are not", async () => {
+    await show(
+      [
+        "<style>p { color: rgb(1, 2, 3) }</style>",
+        "<title>t</title><base href='https://a.example/'><link rel='stylesheet' href='x.css'>",
+        "<script>document.title = 'ran'</script>",
+        '<div style="color: rgb(1, 2, 3)">a</div>',
+        '<p style="text-align: right" align="center">b</p>',
+        '<table><tr><td style="text-align: right" align="center">c</td></tr></table>',
+        "text",
+        "| d | e |\n| :-: | --: |\n| 1 | 2 |",
+        "$\\frac{1}{2}$",
+        "```ts\nlet x = 1;\n```",
+      ].join("\n\n"),
+    );
+    const shown = await browserPage.evaluate(() => {
+      const article = document.querySelector("article")!;
+      const aligned = (selector: string) => Array.from(article.querySelectorAll(selector), (el) => getComputedStyle(el).textAlign);
+      const styles = (selector: string) => article.querySelectorAll(`${selector} [style]`).length;
+      return {
+        dropped: article.querySelectorAll("style, title, base, link, script").length,
+        unstyled: Array.from(article.querySelectorAll("[style]")).every((el) => el.closest(".katex, .shiki")),
+        colors: Array.from(article.querySelectorAll("div, p"), (el) => getComputedStyle(el).color).filter((c) => c === "rgb(1, 2, 3)"),
+        raw: [...aligned("p[align]"), ...aligned("table:not(:has(th)) td")],
+        table: [...aligned("th"), ...aligned("table:has(th) td")],
+        math: styles(".katex") > 0,
+        code: styles(".shiki") > 0,
+        title: document.title,
+      };
+    });
+    assert.deepEqual(shown, {
+      dropped: 0,
+      unstyled: true,
+      colors: [],
+      raw: ["-webkit-center", "-webkit-center"],
+      table: ["-webkit-center", "-webkit-right", "-webkit-center", "-webkit-right"],
+      math: true,
+      code: true,
+      title: "",
+    });
+  });
+
+  // The pairs are GitHub's own, read from its rendering of public READMEs.
+  test("headings get the ids GitHub gives them", async () => {
+    const headings = [
+      ["Airbnb JavaScript Style Guide() {", "airbnb-javascript-style-guide-"],
+      ["Comparison Operators & Equality", "comparison-operators--equality"],
+      ["ECMAScript 6+ (ES 2015+) Styles", "ecmascript-6-es-2015-styles"],
+      ["Add transparent alpha channel to a themes bg_color", "add-transparent-alpha-channel-to-a-themes-bg_color"],
+      ["You Don't Know JS Yet (book series) - 2nd Edition", "you-dont-know-js-yet-book-series---2nd-edition"],
+      ["<img src='x.svg'> 3.1 Use ESLint", "-31-use-eslint"],
+      ["Thanks to all contributors ❤", "thanks-to-all-contributors-"],
+      ["欠点: レプリケーション", "欠点-レプリケーション"],
+      ["Node.js Лучшие практики", "nodejs-лучшие-практики"],
+      ["Veri Yapısı İşlem Karmaşıklığı", "veri-yapısı-i̇şlem-karmaşıklığı"],
+      ["جافا سكريبت خوارزميات  وهياكل البيانات", "جافا-سكريبت-خوارزميات--وهياكل-البيانات"],
+      ["Demo", "demo"],
+      ["Demo", "demo-1"],
+    ];
+    await show(headings.map(([text]) => `## ${text}`).join("\n\n"));
+    const ids = () => browserPage.evaluate(() => Array.from(document.querySelectorAll("article :is(h1, h2)"), (heading) => heading.id));
+    assert.deepEqual(await ids(), headings.map(([, id]) => id));
+  });
+
+  test("a heading written in HTML keeps its own id, and one added above renumbers the rest without changing them", async () => {
+    const ids = () => browserPage.evaluate(() => Array.from(document.querySelectorAll("article h2"), (heading) => heading.id));
+    await show('## Usage\n\n<h2 id="own">Usage</h2>\n\n<h2 align="center">Usage</h2>');
+    assert.deepEqual(await ids(), ["usage", "own", "usage-2"]);
+    await save('## Usage\n\n## Usage\n\n<h2 id="own">Usage</h2>\n\n<h2 align="center">Usage</h2>');
+    assert.deepEqual(await ids(), ["usage", "usage-1", "own", "usage-3"]);
+    assert.equal((await marked()).filter(Boolean).length, 1);
+  });
+
+  test("a link in a table of contents scrolls to its heading, also by a name that is not ASCII", async () => {
+    const top = (id: string) => browserPage.evaluate((i) => Math.round(document.getElementById(i)!.getBoundingClientRect().top), id);
+    await show(`[a](#install-it) [b](#使い方)\n\n${paragraphs(0, 40)}\n\n## Install it\n\n${paragraphs(40, 80)}\n\n## 使い方\n\n${paragraphs(80, 120)}`);
+    for (const id of ["install-it", "使い方"]) {
+      await browserPage.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+      await browserPage.click(`a[href="#${encodeURI(id)}"]`);
+      await until(async () => Math.abs(await top(id)) <= 1);
+    }
+  });
+
   test("text added above the view keeps what the reader is looking at in place", async () => {
     const body = paragraphs(0, 120);
     await show(body);

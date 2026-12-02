@@ -150,6 +150,29 @@ export function startDocument(config: DocumentConfig): void {
   let images: { element: Element; url: URL }[] = [];
   const keys = new WeakMap<Node, string>();
 
+  // The math and the code are styled by mdpx itself.
+  const STYLED = ".katex, .shiki";
+
+  function dropStyles(content: DocumentFragment): void {
+    for (const element of content.querySelectorAll("style, script, meta, base, link, title")) element.remove();
+    for (const element of content.querySelectorAll("[style]")) if (!element.closest(STYLED)) element.removeAttribute("style");
+  }
+
+  const named = new WeakSet<Element>();
+
+  // The ids are left out of the keys, since a heading added above can change the number at the end of one.
+  function nameHeadings(): void {
+    const count = new Map<string, number>();
+    for (const heading of article.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+      const id = heading.textContent!.toLowerCase().replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\- ]/gu, "").replaceAll(" ", "-");
+      const same = count.get(id) ?? 0;
+      count.set(id, same + 1);
+      if (heading.id && !named.has(heading)) continue;
+      heading.id = same ? `${id}-${same}` : id;
+      named.add(heading);
+    }
+  }
+
   function localUrl(src: string): URL | null {
     try {
       const url = new URL(src, document.baseURI);
@@ -206,7 +229,7 @@ export function startDocument(config: DocumentConfig): void {
   window.__mdpxDocument = {
     prepare(html) {
       template.innerHTML = html;
-      for (const element of template.content.querySelectorAll("meta")) element.remove();
+      dropStyles(template.content);
       images = Array.from(template.content.querySelectorAll("img[src]"), (element) => ({
         element,
         url: localUrl(element.getAttribute("src")!),
@@ -254,6 +277,7 @@ export function startDocument(config: DocumentConfig): void {
           changed ||= isBlock(node);
         }
       }
+      nameHeadings();
       for (const [element, left] of sideways) element.scrollLeft = left;
       if (oldBlocks.length) for (const node of blocks) if (!kept.has(node)) markChanged(node);
       keepEnd();
