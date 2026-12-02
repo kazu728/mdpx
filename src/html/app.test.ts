@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ScreenSize } from "../geometry.ts";
 import { deleteAll } from "../kitty.ts";
-import { Term, type Key } from "../term.ts";
+import type { ScrollDelta } from "../scheduler.ts";
+import { Term, type Controls, type Key } from "../term.ts";
 import type { Theme } from "../theme.ts";
-import { HtmlApp, htmlControls, type ScreencastPage } from "./app.ts";
+import { HtmlApp, htmlControls, type ScreencastEvents, type ScreencastPage } from "./app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
-import type { PageEvents } from "./page.ts";
+import { markdownScreencastControls } from "./markdown.ts";
 import { fakePng } from "./test-png.ts";
 
 const ESC = "\x1b";
@@ -51,6 +52,29 @@ describe("htmlControls", () => {
   });
 });
 
+describe("markdownScreencastControls", () => {
+  test("q and Ctrl-C quit, t is the theme key, and Space, Ctrl-D, Ctrl-U, g and G scroll; other keys and mouse reports are input for the page", () => {
+    const term = new Term(markdownScreencastControls);
+    const keys: Key[] = [];
+    term.onKey((k) => keys.push(k));
+    (term as unknown as { feed(b: Buffer): void }).feed(Buffer.from(`q\x03t \x04\x15gGa${ESC}[B${ESC}[<0;1;2M`));
+    expect(keys).toEqual([
+      { type: "quit" },
+      { type: "quit" },
+      { type: "theme" },
+      { type: "scroll", delta: { kind: "halfpage", dir: 1 } },
+      { type: "scroll", delta: { kind: "halfpage", dir: 1 } },
+      { type: "scroll", delta: { kind: "halfpage", dir: -1 } },
+      { type: "scroll", delta: { kind: "top" } },
+      { type: "scroll", delta: { kind: "bottom" } },
+      { type: "input", input: { type: "char", char: "a" } },
+      { type: "input", input: { type: "sequence", params: "", final: "B" } },
+      { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } },
+    ]);
+    expect(markdownScreencastControls.modes).toEqual(htmlControls.modes);
+  });
+});
+
 class Deferred<T> {
   resolve!: (value: T) => void;
   reject!: (error: unknown) => void;
@@ -60,17 +84,22 @@ class Deferred<T> {
   });
 }
 
-function setup(screen: ScreenSize = { cols: 104, rows: 33 }, paths = { path: PATH, pagePath: PATH }) {
+function setup({
+  screen = { cols: 104, rows: 33 } as ScreenSize,
+  path = PATH,
+  pagePath = path,
+  controls = htmlControls,
+}: { screen?: ScreenSize; path?: string; pagePath?: string; controls?: Controls } = {}) {
   const state = { screen, shuttingDown: false };
   const writes: string[] = [];
   const frames: string[] = [];
   const opened = new Deferred<ScreencastPage>();
   const resizes: { geometry: FrameGeometry; done: Deferred<void> }[] = [];
-  const input: (MouseEvent | KeyEvent | Theme)[] = [];
+  const input: (MouseEvent | KeyEvent | Theme | ScrollDelta)[] = [];
   const reloads: Deferred<void>[] = [];
   const failures: unknown[] = [];
   const answers: Deferred<boolean>[] = [];
-  let events: PageEvents | null = null;
+  let events: ScreencastEvents | null = null;
   let openedAt: FrameGeometry | null = null;
   let openedTheme: Theme | null = null;
   const app = new HtmlApp({
@@ -80,7 +109,8 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }, paths = { path: PAT
       writeAndWait: async (s) => void frames.push(s),
     },
     cell: CELL,
-    ...paths,
+    path,
+    pagePath,
     frameBytes: null,
     open: (geometry, theme, e) => {
       openedAt = geometry;
@@ -108,6 +138,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }, paths = { path: PAT
     },
     mouse: async (event) => void input.push(event),
     key: async (event) => void input.push(event),
+    scroll: async (delta) => void input.push(delta),
     reload: () => {
       const done = new Deferred<void>();
       reloads.push(done);
@@ -120,7 +151,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }, paths = { path: PAT
     app.resize(CELL);
   };
   const type = (s: string) => {
-    const term = new Term(htmlControls);
+    const term = new Term(controls);
     term.onKey((k) => app.key(k));
     (term as unknown as { feed(b: Buffer): void }).feed(Buffer.from(s));
   };
@@ -183,7 +214,7 @@ describe("HtmlApp", () => {
   });
 
   test("a long dialog text is cut at the width of the pane", () => {
-    const t = setup({ cols: 30, rows: 33 });
+    const t = setup({ screen: { cols: 30, rows: 33 } });
     t.events().dialog("alert", "x".repeat(100));
     expect(t.writes.at(-1)).toEndWith(`${ESC}[7mpage.html  alert: ${"x".repeat(12)}${ESC}[0m`);
   });
@@ -221,7 +252,7 @@ describe("HtmlApp", () => {
   });
 
   test("a resize that keeps the image's size restarts nothing and only moves the status line", async () => {
-    const t = setup({ cols: 104, rows: 33 });
+    const t = setup({ screen: { cols: 104, rows: 33 } });
     t.opened.resolve(t.page);
     t.resize({ cols: 104, rows: 34 });
     await t.settle();
@@ -274,7 +305,7 @@ describe("HtmlApp", () => {
     t.page.key = (event) => (event.type === "keyUp" ? landed.promise : key(event));
     t.type(`a${ESC}[<0;100;60M`);
     t.type(`t${ESC}[<0;100;60mb`);
-    expect(t.input.map((e) => (typeof e === "string" ? e : e.type))).toEqual(["keyDown", "mousePressed"]);
+    expect(t.input.map((e) => (typeof e === "string" || "kind" in e ? e : e.type))).toEqual(["keyDown", "mousePressed"]);
     await t.settle();
     expect(t.answers).toEqual([]);
     landed.resolve();
@@ -288,6 +319,34 @@ describe("HtmlApp", () => {
       { type: "mouseReleased", x: 50, y: 30, button: "left", buttons: 0, clickCount: 1 },
       { type: "keyDown", key: "b", text: "b" },
     ]);
+  });
+
+  test("a scroll key reaches the page once the input before it has landed, and the input after it waits", async () => {
+    const t = setup({ controls: markdownScreencastControls });
+    t.opened.resolve(t.page);
+    await t.settle();
+    const landed = new Deferred<void>();
+    const key = t.page.key;
+    t.page.key = (event) => (event.type === "keyUp" ? landed.promise : key(event));
+    t.type("aGb");
+    await t.settle();
+    expect(t.input).toEqual([{ type: "keyDown", key: "a", text: "a" }]);
+    landed.resolve();
+    await t.settle();
+    expect(t.input.slice(1)).toEqual([{ kind: "bottom" }, { type: "keyDown", key: "b", text: "b" }]);
+  });
+
+  test("the status line says follow while the page follows the end, until the page moves to another document", () => {
+    const t = setup({ path: "/tmp/docs/README.md", pagePath: "/tmp/out/shell.html" });
+    t.events().following(true);
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mREADME.md  follow `);
+    t.events().following(false);
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mREADME.md `);
+    expect(t.writes.at(-1)).not.toContain("follow");
+    t.events().following(true);
+    t.events().navigated("file:///tmp/docs/guide.html");
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mguide.html `);
+    expect(t.writes.at(-1)).not.toContain("follow");
   });
 
   test("the wheel scrolls by the cell size of the latest resize", async () => {
@@ -360,7 +419,7 @@ describe("HtmlApp", () => {
   });
 
   test("a file shown through a page of its own is named on the status line, and its saves reach the page while it shows that page", async () => {
-    const t = setup(undefined, { path: "/tmp/docs/README.md", pagePath: "/tmp/out/shell.html" });
+    const t = setup({ path: "/tmp/docs/README.md", pagePath: "/tmp/out/shell.html" });
     expect(t.writes.join("")).toContain(`${ESC}[7mREADME.md `);
     t.opened.resolve(t.page);
     t.events().navigated("file:///tmp/out/shell.html");

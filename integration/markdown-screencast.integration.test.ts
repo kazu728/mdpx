@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
+import type { ScreencastEvents } from "../src/html/app.ts";
 import { resolveFrameGeometry } from "../src/html/geometry.ts";
 import { MarkdownPage, writeShell } from "../src/html/markdown.ts";
-import { launchOptions, type PageEvents } from "../src/html/page.ts";
+import { launchOptions } from "../src/html/page.ts";
 
 const exe = await resolveExecutable();
 
@@ -39,11 +40,13 @@ function luminance(color: string): number {
 // One Chrome for the whole file: under Bun, launching Chrome over a pipe now and then hangs.
 describe.skipIf(!exe)("markdown page", () => {
   const frames: string[] = [];
-  const events: PageEvents = {
+  const follows: boolean[] = [];
+  const events: ScreencastEvents = {
     frame: async (png) => void frames.push(png),
     blocked: () => {},
     navigated: () => {},
     dialog: () => {},
+    following: (on) => void follows.push(on),
   };
   let dir: string;
   let docs: string;
@@ -83,7 +86,8 @@ describe.skipIf(!exe)("markdown page", () => {
     if (browserPage.url() !== shellUrl) await browserPage.goto(shellUrl);
     writeFileSync(mdPath, markdown);
     await page.setTheme("light");
-    await browserPage.evaluate(() => scrollTo({ top: 0, left: 0, behavior: "instant" }));
+    await page.scroll({ kind: "top" });
+    follows.length = 0;
   }
 
   async function save(markdown: string): Promise<void> {
@@ -126,6 +130,94 @@ describe.skipIf(!exe)("markdown page", () => {
     expect(await scrolled()).toBeGreaterThan(scrolledBefore);
   }, 30000);
 
+  const atEnd = () =>
+    browserPage.evaluate(() => scrollY >= document.scrollingElement!.scrollHeight - document.documentElement.clientHeight - 1);
+  const followed = (on: boolean) => until(() => follows.at(-1) === on);
+  async function settles(act: () => Promise<void>): Promise<void> {
+    type Ended = { ended: Promise<void> };
+    await browserPage.evaluate(() => {
+      const from = scrollY;
+      (window as unknown as Ended).ended = new Promise((r) => {
+        const ended = () => {
+          if (scrollY === from) return;
+          removeEventListener("scrollend", ended);
+          r();
+        };
+        addEventListener("scrollend", ended);
+      });
+    });
+    await act();
+    await browserPage.evaluate(() => (window as unknown as Ended).ended);
+  }
+
+  test("Ctrl-D and Ctrl-U move by half the view, G goes to the end, and g back to the top", async () => {
+    await show(paragraphs(0, 120));
+    const half = await browserPage.evaluate(() => Math.floor(document.documentElement.clientHeight / 2));
+    await page.scroll({ kind: "halfpage", dir: 1 });
+    await page.scroll({ kind: "halfpage", dir: 1 });
+    expect(Math.abs((await scrolled()) - 2 * half)).toBeLessThan(1);
+    await page.scroll({ kind: "halfpage", dir: -1 });
+    expect(Math.abs((await scrolled()) - half)).toBeLessThan(1);
+    await page.scroll({ kind: "bottom" });
+    expect(await atEnd()).toBe(true);
+    await followed(true);
+    await page.scroll({ kind: "top" });
+    expect(await scrolled()).toBe(0);
+    await followed(false);
+  }, 30000);
+
+  test("after G the end stays in view as saves add to the file, and as an image and a diagram grow it after the save", async () => {
+    await show(paragraphs(0, 120));
+    await page.scroll({ kind: "bottom" });
+    await followed(true);
+    await save(paragraphs(0, 160));
+    expect(await atEnd()).toBe(true);
+    writeFileSync(join(docs, "tall.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="900"/>');
+    await save(`${paragraphs(0, 160)}\n\n![tall](tall.svg)\n\n\`\`\`mermaid\ngraph TD\n  A --> B\n  B --> C\n  C --> D\n\`\`\``);
+    await until(() =>
+      browserPage.evaluate(() => document.querySelector("img")!.naturalHeight === 900 && document.querySelector("pre.mermaid svg") !== null),
+    15000);
+    await painted();
+    expect(await atEnd()).toBe(true);
+  }, 30000);
+
+  test("the wheel up, a key that scrolls up and a click stop following; a scroll down that reaches the end starts it", async () => {
+    await show(paragraphs(0, 120));
+    await page.scroll({ kind: "bottom" });
+    await followed(true);
+    await page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: -200 });
+    await followed(false);
+    await save(paragraphs(0, 160));
+    expect(await atEnd()).toBe(false);
+
+    while (!(await atEnd())) await page.scroll({ kind: "halfpage", dir: 1 });
+    await followed(true);
+    await settles(async () => {
+      await page.key({ type: "rawKeyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
+      await page.key({ type: "keyUp", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 });
+    });
+    await followed(false);
+
+    await page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: 100000 });
+    await followed(true);
+    await page.mouse({ type: "mousePressed", x: 100, y: 100, button: "left", buttons: 1, clickCount: 1 });
+    await page.mouse({ type: "mouseReleased", x: 100, y: 100, button: "left", buttons: 0, clickCount: 1 });
+    await followed(false);
+  }, 30000);
+
+  test("a wheel turned past the end leaves nothing that moves the page after g and a click", async () => {
+    await show(paragraphs(0, 120));
+    await settles(() => page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: 100000 }));
+    expect(await atEnd()).toBe(true);
+    await save(paragraphs(0, 121));
+    await page.scroll({ kind: "top" });
+    await page.mouse({ type: "mouseMoved", x: 200, y: 50, button: "none", buttons: 0 });
+    await page.mouse({ type: "mousePressed", x: 200, y: 50, button: "left", buttons: 1, clickCount: 1 });
+    await page.mouse({ type: "mouseReleased", x: 200, y: 50, button: "left", buttons: 0, clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await scrolled()).toBe(0);
+  }, 30000);
+
   test("t switches the page, the code and the diagrams to the other theme, and a details the reader opened stays open", async () => {
     await show(`${DETAILS}\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\n\`\`\`mermaid\ngraph LR\n  A --> B\n\`\`\``);
     await openDetails();
@@ -150,6 +242,36 @@ describe.skipIf(!exe)("markdown page", () => {
       return fill !== null && luminance(fill) < 128;
     }, 15000);
   }, 60000);
+
+  test("both styles stay loaded, so t switches between them with no frame painted between the two", async () => {
+    await show("| a |\n| --- |\n| b |");
+    const bothLoaded = () =>
+      browserPage.evaluate(() => Array.from(document.querySelectorAll<HTMLLinkElement>("link[id^=mdpx-]"), (l) => l.sheet !== null));
+    expect(await bothLoaded()).toEqual([true, true]);
+    type Watch = { unstyled: number; watching: boolean };
+    await browserPage.evaluate(() => {
+      const w = window as unknown as Watch;
+      w.unstyled = 0;
+      w.watching = true;
+      const check = () => {
+        if (!w.watching) return;
+        if (getComputedStyle(document.querySelector("table")!).display !== "block") w.unstyled++;
+        requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    });
+    for (const theme of ["dark", "light", "dark", "light"] as const) {
+      await page.setTheme(theme);
+      expect(await bothLoaded()).toEqual([true, true]);
+    }
+    await painted();
+    const unstyled = await browserPage.evaluate(() => {
+      const w = window as unknown as Watch;
+      w.watching = false;
+      return w.unstyled;
+    });
+    expect(unstyled).toBe(0);
+  }, 30000);
 
   test("a details the reader opened stays open when its own text is edited, and when t changes the code inside it", async () => {
     const details = (text: string) => `<details>\n<summary>More</summary>\n\n${text}\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\n</details>`;

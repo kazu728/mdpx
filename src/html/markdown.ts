@@ -7,14 +7,45 @@ import type { Page as BrowserPage } from "puppeteer-core";
 import { ARTICLE_MAX_WIDTH_CSS } from "../geometry.ts";
 import { documentBaseUrl, imageVersions, renderDocument } from "../markdown.ts";
 import { contentSecurityPolicy, resolveAssets, type Assets } from "../page.ts";
+import type { ScrollDelta } from "../scheduler.ts";
+import type { Controls, Input, Key } from "../term.ts";
 import { PAGE_BACKGROUND, type Theme } from "../theme.ts";
-import { launchPage, screencastApp, type HtmlApp, type HtmlSession, type ScreencastPage } from "./app.ts";
+import {
+  htmlControls,
+  htmlKeys,
+  launchPage,
+  screencastApp,
+  type HtmlApp,
+  type HtmlSession,
+  type ScreencastEvents,
+  type ScreencastPage,
+} from "./app.ts";
 import type { FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
-import { HtmlPage, type PageEvents } from "./page.ts";
+import { HtmlPage } from "./page.ts";
 
 const READY_TIMEOUT_MS = 15000;
 const READY_POLL_MS = 20;
+const FOLLOWING_BINDING = "__mdpxFollowing";
+
+const SCROLL_KEYS: Record<string, ScrollDelta> = {
+  " ": { kind: "halfpage", dir: 1 },
+  "\x04": { kind: "halfpage", dir: 1 },
+  "\x15": { kind: "halfpage", dir: -1 },
+  g: { kind: "top" },
+  G: { kind: "bottom" },
+};
+
+function markdownScreencastKeys(input: Input): Key {
+  if (input.type === "char") {
+    if (input.char === "q") return { type: "quit" };
+    const delta = SCROLL_KEYS[input.char];
+    if (delta) return { type: "scroll", delta };
+  }
+  return htmlKeys(input);
+}
+
+export const markdownScreencastControls: Controls = { modes: htmlControls.modes, keymap: markdownScreencastKeys };
 
 interface Block {
   key: string;
@@ -24,7 +55,7 @@ interface Block {
 
 declare global {
   interface Window {
-    __mdpxDocument?: { sync(blocks: Block[], theme: Theme): boolean };
+    __mdpxDocument?: { sync(blocks: Block[], theme: Theme): Promise<boolean>; scroll(delta: ScrollDelta): boolean };
   }
 }
 
@@ -68,11 +99,53 @@ const RUNTIME = String.raw`
       try { await mermaid.run({ nodes: [node] }); } catch (e) {}
     }
   }
-  function applyTheme(theme) {
-    document.getElementById("mdpx-light").disabled = theme !== "light";
-    document.getElementById("mdpx-dark").disabled = theme !== "dark";
+  // Both styles stay loaded, and the media of each says which applies: a style enabled again is
+  // loaded anew, and the page would be painted without it until then.
+  const styles = {};
+  for (const theme of ["light", "dark"]) {
+    const link = document.getElementById("mdpx-" + theme);
+    styles[theme] = link.sheet ? Promise.resolve() : new Promise((resolve) => (link.onload = link.onerror = resolve));
+  }
+  async function applyTheme(theme) {
+    await styles[theme];
+    for (const other of ["light", "dark"]) document.getElementById("mdpx-" + other).media = other === theme ? "all" : "not all";
     document.documentElement.style.background = config.background[theme];
   }
+  const maxTop = () => document.scrollingElement.scrollHeight - document.documentElement.clientHeight;
+  const atEnd = () => scrollY >= maxTop() - 1;
+  let following = false;
+  let readerDown = false;
+  function follow(on) {
+    if (on === following) return;
+    following = on;
+    window[config.followingBinding](on);
+  }
+  function keepEnd() {
+    if (following) scrollTo({ top: maxTop(), behavior: "instant" });
+  }
+  // The reader's own scrolling starts following when it goes down to the end, and stops it when it
+  // goes up. Chrome may have scrolled before the wheel event arrives, so the way is taken from the
+  // input. A click stops following too: what it opens near the end would be pulled up out of view,
+  // and a drag of the scrollbar may then go down to the end.
+  function readerScrolls(down) {
+    if (!down) return follow(false);
+    if (atEnd()) follow(true);
+    else readerDown = true;
+  }
+  const keyWays = { ArrowDown: true, PageDown: true, ArrowUp: false, PageUp: false };
+  addEventListener("wheel", (event) => event.deltaY && readerScrolls(event.deltaY > 0), true);
+  addEventListener("keydown", (event) => event.key in keyWays && readerScrolls(keyWays[event.key]), true);
+  addEventListener("mousedown", () => {
+    follow(false);
+    readerDown = true;
+  }, true);
+  addEventListener("scrollend", () => {
+    if (!readerDown) return;
+    readerDown = false;
+    follow(atEnd());
+  });
+  new ResizeObserver(keepEnd).observe(article);
+  addEventListener("resize", keepEnd);
   // The base URL is the Markdown file's directory, where a link to a fragment would lead.
   document.addEventListener("click", (event) => {
     const href = event.target.closest?.("a[href]")?.getAttribute("href");
@@ -132,8 +205,8 @@ const RUNTIME = String.raw`
     return a.length === b.length ? Array.from(a, (x, i) => [x, b[i]]) : [];
   }
   window.__mdpxDocument = {
-    sync(blocks, theme) {
-      applyTheme(theme);
+    async sync(blocks, theme) {
+      await applyTheme(theme);
       const old = Array.from(article.children);
       const pool = new Map();
       for (const w of old) {
@@ -156,8 +229,18 @@ const RUNTIME = String.raw`
         else { article.insertBefore(w, cursor); changed = true; }
       }
       for (const [element, left] of sideways) element.scrollLeft = left;
+      keepEnd();
       drawing = drawing.then(() => drawDiagrams(theme)).catch(() => {});
       return changed;
+    },
+    scroll(delta) {
+      readerDown = false;
+      const from = scrollY;
+      const half = Math.floor(document.documentElement.clientHeight / 2);
+      const top = delta.kind === "top" ? 0 : delta.kind === "bottom" ? maxTop() : scrollY + delta.dir * half;
+      scrollTo({ top, behavior: "instant" });
+      follow(delta.kind === "bottom" || (delta.kind === "halfpage" && delta.dir > 0 && atEnd()));
+      return scrollY !== from;
     },
   };
 })
@@ -165,7 +248,7 @@ const RUNTIME = String.raw`
 
 function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
   const href = (p: string) => pathToFileURL(p).href;
-  const config = { mermaidJs: href(assets.mermaidJs), nonce, background: PAGE_BACKGROUND };
+  const config = { mermaidJs: href(assets.mermaidJs), nonce, background: PAGE_BACKGROUND, followingBinding: FOLLOWING_BINDING };
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -173,11 +256,13 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
 <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(nonce)}">
 <base href="${documentBaseUrl(mdDir).href}">
 <link id="mdpx-light" rel="stylesheet" href="${href(assets.githubMarkdownCss.light)}">
-<link id="mdpx-dark" rel="stylesheet" href="${href(assets.githubMarkdownCss.dark)}" disabled>
+<link id="mdpx-dark" rel="stylesheet" href="${href(assets.githubMarkdownCss.dark)}" media="not all">
 <link rel="stylesheet" href="${href(assets.katexCss)}">
 <style>
   html, body { margin: 0; padding: 0; }
   html { background: ${PAGE_BACKGROUND.light}; }
+  /* A wheel turned past the end leaves Chrome a bounce to play, which the next click sets off. */
+  html { overscroll-behavior: none; }
   .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
   .markdown-body > .mdpx-block:first-child > :first-child { margin-top: 0 !important; }
   .markdown-body > .mdpx-block:last-child > :last-child { margin-bottom: 0 !important; }
@@ -229,9 +314,10 @@ export class MarkdownPage implements ScreencastPage {
     paths: { shellPath: string; mdPath: string },
     geometry: FrameGeometry,
     theme: Theme,
-    events: PageEvents,
+    events: ScreencastEvents,
   ): Promise<MarkdownPage> {
     const shellUrl = pathToFileURL(paths.shellPath).href;
+    await browserPage.exposeFunction(FOLLOWING_BINDING, (on: boolean) => events.following(on));
     const page = await HtmlPage.open(browserPage, shellUrl, geometry, theme, events);
     await untilReady(browserPage);
     const markdown = new MarkdownPage(page, browserPage, paths.mdPath, shellUrl, theme);
@@ -253,6 +339,11 @@ export class MarkdownPage implements ScreencastPage {
 
   key(event: KeyEvent): Promise<void> {
     return this.page.key(event);
+  }
+
+  async scroll(delta: ScrollDelta): Promise<void> {
+    const moved = await this.inShell(() => this.browserPage.evaluate((d) => window.__mdpxDocument?.scroll(d), delta));
+    if (moved) this.page.expectFrame();
   }
 
   async setTheme(theme: Theme): Promise<void> {
@@ -279,14 +370,17 @@ export class MarkdownPage implements ScreencastPage {
     } catch {
       return;
     }
-    let changed: boolean | undefined;
+    const changed = await this.inShell(() => this.browserPage.evaluate((b, t) => window.__mdpxDocument?.sync(b, t), blocks, theme));
+    if (changed) this.page.expectFrame();
+  }
+
+  private async inShell<T>(run: () => Promise<T>): Promise<T | undefined> {
     try {
-      changed = await this.browserPage.evaluate((b, t) => window.__mdpxDocument?.sync(b, t), blocks, theme);
+      return await run();
     } catch (e) {
       if (this.browserPage.mainFrame().url() === this.shellUrl) throw e;
-      return;
+      return undefined;
     }
-    if (changed) this.page.expectFrame();
   }
 }
 

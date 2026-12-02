@@ -3,6 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
+import type { ScrollDelta } from "../scheduler.ts";
 import type { Controls, Input, Key, Term } from "../term.ts";
 import type { Theme } from "../theme.ts";
 import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
@@ -48,7 +49,14 @@ export interface ScreencastPage {
   takesText(): Promise<boolean>;
   mouse(event: MouseEvent): Promise<void>;
   key(event: KeyEvent): Promise<void>;
+  /** Only a page whose keymap has scroll keys needs to take them. */
+  scroll?(delta: ScrollDelta): Promise<void>;
   reload(): Promise<void>;
+}
+
+export interface ScreencastEvents extends PageEvents {
+  /** Whether the page keeps the end of the file in view as it grows. */
+  following(on: boolean): void;
 }
 
 export interface HtmlAppDeps {
@@ -59,7 +67,7 @@ export interface HtmlAppDeps {
   /** The file the page loads to show `path`: `path` itself, or a page that renders it. */
   pagePath: string;
   frameBytes: number | null;
-  open(geometry: FrameGeometry, theme: Theme, events: PageEvents): Promise<ScreencastPage>;
+  open(geometry: FrameGeometry, theme: Theme, events: ScreencastEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
   fail(error: unknown): Promise<never>;
 }
@@ -77,6 +85,7 @@ export class HtmlApp {
   private reloadPending = false;
   private document: string;
   private showsWatchedFile = true;
+  private following = false;
   private notice = "";
 
   constructor(private readonly deps: HtmlAppDeps) {
@@ -89,6 +98,10 @@ export class HtmlApp {
       blocked: (url) => this.notify(`blocked ${url}`),
       navigated: (url) => this.navigated(url),
       dialog: (type, message) => this.notify(dialogNotice(type, message)),
+      following: (on) => {
+        this.following = on;
+        this.write(this.status());
+      },
     });
     this.page.then(
       (page) => (this.ready = page),
@@ -100,6 +113,7 @@ export class HtmlApp {
     const page = this.ready;
     if (!page) return;
     if (k.type === "theme") return this.input.barrier(() => this.themeKey(page));
+    if (k.type === "scroll") return this.input.barrier(async () => page.scroll?.(k.delta).catch((e) => this.deps.fail(e)));
     if (k.type !== "input") return;
     const mouse = parseMouse(k.input);
     if (mouse) this.mouse.report(mouse, this.geometry);
@@ -157,6 +171,7 @@ export class HtmlApp {
   private navigated(url: string): void {
     const path = filePath(url);
     this.showsWatchedFile = path === this.deps.pagePath;
+    this.following = false;
     this.document = this.showsWatchedFile ? basename(this.deps.path) : path === null ? url : basename(path);
     this.write(this.status());
   }
@@ -167,7 +182,8 @@ export class HtmlApp {
   }
 
   private status(): string {
-    return statusEscape(this.geometry, [this.document, this.notice].filter(Boolean).join("  "));
+    const parts = [this.document, this.following ? "follow" : "", this.notice];
+    return statusEscape(this.geometry, parts.filter(Boolean).join("  "));
   }
 
   private write(data: string): void {

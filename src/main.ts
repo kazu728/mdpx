@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
 import { resolveGeometry, type CellSize } from "./geometry.ts";
 import { htmlControls, startHtml } from "./html/app.ts";
-import { startMarkdownScreencast } from "./html/markdown.ts";
+import { markdownScreencastControls, startMarkdownScreencast } from "./html/markdown.ts";
 import { Page, resolveAssets } from "./page.ts";
 import { Pipeline } from "./pipeline.ts";
 import { Scheduler } from "./scheduler.ts";
@@ -113,7 +113,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
     );
   }
 
-  const term = new Term(html || MARKDOWN_SCREENCAST ? htmlControls : markdownControls);
+  const term = new Term(html ? htmlControls : MARKDOWN_SCREENCAST ? markdownScreencastControls : markdownControls);
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);
