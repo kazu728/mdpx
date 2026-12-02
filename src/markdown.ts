@@ -20,14 +20,12 @@ const markdownItKatex: (md: MarkdownIt, options: { katex: typeof katex; strict: 
   "@vscode/markdown-it-katex",
 ).default;
 
+/** Code is rendered for one theme, so the theme stays out of the key and a switch changes the keys only of blocks it changes. */
 export interface Block {
   readonly key: string;
   readonly html: string;
-}
-
-export interface Doc {
-  readonly theme: Theme;
-  readonly blocks: readonly Block[];
+  /** The versions of the local files its images show. */
+  readonly images: string;
 }
 
 const SHIKI_THEME: Record<Theme, string> = { light: "github-light", dark: "github-dark" };
@@ -179,7 +177,7 @@ async function imageVersions(html: string, mdDir: string): Promise<string> {
 export async function renderDocument(
   markdown: string,
   options: { theme: Theme; mdDir: string },
-): Promise<Doc> {
+): Promise<Block[]> {
   const { highlighter, md: mdByTheme } = await getRenderer();
   const md = mdByTheme[options.theme];
   const tokens = md.parse(markdown, {});
@@ -191,16 +189,12 @@ export async function renderDocument(
   }
   if (languages.size > 0) await highlighter.loadLanguage(...languages);
 
-  const blocks = await Promise.all(
+  return Promise.all(
     groupOpenHtml(topLevelRanges(tokens)).map(async (range): Promise<Block> => {
       const html = escapeMetaTags(md.renderer.render(range, md.options));
-      const versions = await imageVersions(html, options.mdDir);
-      const key = createHash("sha1")
-        .update(`${options.theme}\0${html}\0${versions}`)
-        .digest("base64url")
-        .slice(0, 22);
-      return { key, html };
+      const images = await imageVersions(html, options.mdDir);
+      const key = createHash("sha1").update(`${html}\0${images}`).digest("base64url").slice(0, 22);
+      return { key, html, images };
     }),
   );
-  return { theme: options.theme, blocks };
 }

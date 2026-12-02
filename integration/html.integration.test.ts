@@ -166,6 +166,21 @@ describe.skipIf(!exe)("html page", () => {
     await until(() => fits(seen.frames.at(-1)!, smaller));
   }, 30000);
 
+  test("a wheel turned past the end leaves nothing that moves the page after a script scrolls it and a click", async () => {
+    await show(fixture("page.html"), PANE);
+    for (let i = 0; i < 8; i++) {
+      await page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: 4000 });
+      await sleep(20);
+    }
+    await browserPage.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    await sleep(100);
+    await page.mouse({ type: "mouseMoved", x: 200, y: 50, button: "none", buttons: 0 });
+    await page.mouse({ type: "mousePressed", x: 200, y: 50, button: "left", buttons: 1, clickCount: 1 });
+    await page.mouse({ type: "mouseReleased", x: 200, y: 50, button: "left", buttons: 0, clickCount: 1 });
+    await sleep(600);
+    expect(await browserPage.evaluate(() => scrollY)).toBe(0);
+  }, 30000);
+
   test("an SVG fills the image of a wide Herdr pane narrowed to the file transfer limit", async () => {
     const wide = resolveFrameGeometry({ cols: 400, rows: 80 }, CELL, SCALE, HERDR_FILE_TRANSFER_BYTES);
     await show(fixture("figure.svg"), wide);
@@ -270,10 +285,12 @@ describe.skipIf(!exe)("html page", () => {
   }, 30000);
 
   async function terminal(): Promise<(bytes: string) => void> {
+    const path = resolve(import.meta.dir, "fixtures", "controls.html");
     const app = new HtmlApp({
       term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
       cell: CELL,
-      path: resolve(import.meta.dir, "fixtures", "controls.html"),
+      path,
+      pagePath: path,
       frameBytes: null,
       open: async () => page,
       isShuttingDown: () => false,

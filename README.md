@@ -29,9 +29,15 @@ mdpx <file.md>
 | Space `Ctrl-D` `Ctrl-U` | half page |
 | `g` `G` | top / bottom (`G` follows the end as the file grows) |
 | `t` | toggle theme |
+| `q` `Ctrl-C` | quit |
 
-Blocks that changed in the last save are marked in the left column for a moment,
-and text added above the view does not move what you are reading.
+The wheel scrolls, a click opens a `<details>`, and a wide table or formula scrolls
+sideways under the pointer, as on GitHub. Blocks that changed in the last save are marked
+in the left margin for a moment, and text added above the view does not move what you are
+reading.
+
+A link within the file scrolls to its target. A link to another file or a site is not
+followed; where it leads is shown in the status line.
 
 ```sh
 mdpx <file.html>
@@ -51,11 +57,12 @@ and the blocked URL is shown in the status line.
 
 ## Architecture
 
-Markdown is compiled to HTML one top-level block at a time, and each block is keyed by
-a hash of its rendered HTML. One headless Chrome page stays open for the whole session:
-a save patches only the blocks whose keys changed, and only those are captured and sent
-to the terminal. Every other block keeps the image the terminal already has, wherever
-it moves to.
+Markdown is compiled to HTML one top-level block at a time, and each block is keyed by a
+hash of its HTML and of the versions of the local images it shows. One headless Chrome page
+stays open for the whole session. A save replaces only the blocks whose keys changed, so a
+`<details>` you opened and a table you scrolled stay as they were. Chrome sends the page as
+a frame whenever it paints, and the terminal draws the frame; the wheel, clicks and keys go
+back to the page. HTML and SVG files are shown the same way, without the rendering.
 
 ```mermaid
 sequenceDiagram
@@ -67,11 +74,11 @@ sequenceDiagram
     U->>P: save file.md
     P->>P: render blocks, hash each one
     P->>C: replace the blocks whose keys changed
-    C-->>P: where every block landed
-    loop blocks with new keys, nearest the view first
-        P->>C: screenshot the block with a row of page around it
-        C-->>P: PNG
-        P->>T: upload it once
-    end
-    P->>T: place the visible blocks, cropped to their rows
+    C-->>P: frame of the painted page
+    P->>T: draw the frame
+    U->>T: wheel, click or key
+    T->>P: report it
+    P->>C: pass it to the page
+    C-->>P: frame of the painted page
+    P->>T: draw the frame
 ```

@@ -1,12 +1,13 @@
 import { basename } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
+import type { Page as BrowserPage } from "puppeteer-core";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
-import type { Controls, Input, Key, Term } from "../term.ts";
+import type { Controls, Input, Key, ScrollDelta, Term } from "../term.ts";
 import type { Theme } from "../theme.ts";
 import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
 import { InputQueue, keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
-import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
+import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
 const SCALE = 2;
@@ -28,14 +29,6 @@ export function htmlKeys(input: Input): Key {
 
 export const htmlControls: Controls = { modes: [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS], keymap: htmlKeys };
 
-function filePath(url: string): string | null {
-  try {
-    return fileURLToPath(url);
-  } catch {
-    return null;
-  }
-}
-
 function dialogNotice(type: DialogType, message: string): string {
   const text = message.replace(/\s+/g, " ").trim();
   return text ? `${type}: ${text}` : type;
@@ -47,15 +40,25 @@ export interface ScreencastPage {
   takesText(): Promise<boolean>;
   mouse(event: MouseEvent): Promise<void>;
   key(event: KeyEvent): Promise<void>;
+  /** Only a page whose keymap has scroll keys needs to take them. */
+  scroll?(delta: ScrollDelta): Promise<void>;
   reload(): Promise<void>;
+}
+
+export interface ScreencastEvents extends PageEvents {
+  /** Whether the page keeps the end of the file in view as it grows. */
+  following(on: boolean): void;
 }
 
 export interface HtmlAppDeps {
   term: Pick<Term, "size" | "write" | "writeAndWait">;
   cell: CellSize;
+  /** The watched file, named on the status line. */
   path: string;
+  /** The file the page loads to show `path`: `path` itself, or a page that renders it. */
+  pagePath: string;
   frameBytes: number | null;
-  open(geometry: FrameGeometry, theme: Theme, events: PageEvents): Promise<ScreencastPage>;
+  open(geometry: FrameGeometry, theme: Theme, events: ScreencastEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
   fail(error: unknown): Promise<never>;
 }
@@ -73,6 +76,7 @@ export class HtmlApp {
   private reloadPending = false;
   private document: string;
   private showsWatchedFile = true;
+  private following = false;
   private notice = "";
 
   constructor(private readonly deps: HtmlAppDeps) {
@@ -85,6 +89,10 @@ export class HtmlApp {
       blocked: (url) => this.notify(`blocked ${url}`),
       navigated: (url) => this.navigated(url),
       dialog: (type, message) => this.notify(dialogNotice(type, message)),
+      following: (on) => {
+        this.following = on;
+        this.write(this.status());
+      },
     });
     this.page.then(
       (page) => (this.ready = page),
@@ -96,6 +104,7 @@ export class HtmlApp {
     const page = this.ready;
     if (!page) return;
     if (k.type === "theme") return this.input.barrier(() => this.themeKey(page));
+    if (k.type === "scroll") return this.input.barrier(async () => page.scroll?.(k.delta).catch((e) => this.deps.fail(e)));
     if (k.type !== "input") return;
     const mouse = parseMouse(k.input);
     if (mouse) this.mouse.report(mouse, this.geometry);
@@ -152,8 +161,9 @@ export class HtmlApp {
 
   private navigated(url: string): void {
     const path = filePath(url);
-    this.document = path === null ? url : basename(path);
-    this.showsWatchedFile = path === this.deps.path;
+    this.showsWatchedFile = path === this.deps.pagePath;
+    this.following = false;
+    this.document = this.showsWatchedFile ? basename(this.deps.path) : path === null ? url : basename(path);
     this.write(this.status());
   }
 
@@ -163,7 +173,8 @@ export class HtmlApp {
   }
 
   private status(): string {
-    return statusEscape(this.geometry, [this.document, this.notice].filter(Boolean).join("  "));
+    const parts = [this.document, this.following ? "follow" : "", this.notice];
+    return statusEscape(this.geometry, parts.filter(Boolean).join("  "));
   }
 
   private write(data: string): void {
@@ -185,21 +196,35 @@ export interface HtmlSession {
 
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function startHtml(path: string, session: HtmlSession): HtmlApp {
+export async function launchPage(session: HtmlSession): Promise<BrowserPage> {
   const { chrome } = session;
+  const browserPage = await chrome
+    .launch(launchOptions(SCALE))
+    .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorMessage(e)}`));
+  browserPage.browser().once("disconnected", () => void session.shutdown(1, "Chrome exited"));
+  return browserPage;
+}
+
+export function screencastApp(
+  path: string,
+  pagePath: string,
+  session: HtmlSession,
+  open: HtmlAppDeps["open"],
+): HtmlApp {
   return new HtmlApp({
     term: session.term,
     cell: session.cell,
     path,
+    pagePath,
     frameBytes: detectFileTransferBytes(),
     isShuttingDown: session.isShuttingDown,
-    async open(geometry, theme, events) {
-      const browserPage = await chrome
-        .launch(launchOptions(SCALE))
-        .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorMessage(e)}`));
-      browserPage.browser().once("disconnected", () => void session.shutdown(1, "Chrome exited"));
-      return HtmlPage.open(browserPage, pathToFileURL(path).href, geometry, theme, events);
-    },
+    open,
     fail: (e) => session.shutdown(1, `Chrome failed: ${errorMessage(e)}`),
   });
+}
+
+export function startHtml(path: string, session: HtmlSession): HtmlApp {
+  return screencastApp(path, path, session, async (geometry, theme, events) =>
+    HtmlPage.open(await launchPage(session), pathToFileURL(path).href, geometry, theme, events),
+  );
 }

@@ -1,18 +1,18 @@
 import stringWidth from "string-width";
 import { deleteAll } from "./kitty.ts";
 import type { CellSize, ScreenSize } from "./geometry.ts";
-import type { ScrollDelta } from "./scheduler.ts";
 
 const ESC = "\x1b";
 const ALT_ENTER = `${ESC}[?1049h`;
 const ALT_EXIT = `${ESC}[?1049l`;
-const ALT_SCROLL = 1007;
 const setMode = (mode: number) => `${ESC}[?${mode}h`;
 const resetMode = (mode: number) => `${ESC}[?${mode}l`;
 const HIDE_CURSOR = `${ESC}[?25l`;
 const SHOW_CURSOR = `${ESC}[?25h`;
 // CSI 2J wipes stored kitty images; only safe before the first transfer. Later frames use CSI 0J.
 const CLEAR_SCREEN = `${ESC}[2J`;
+
+export type ScrollDelta = { kind: "halfpage"; dir: 1 | -1 } | { kind: "top" } | { kind: "bottom" };
 
 export type Key =
   | { type: "quit" }
@@ -34,9 +34,6 @@ const MAX_CELL_PX = 1000;
 
 const GFX_PROBE_ID = 31;
 
-const KEY_CTRL_C = "\x03";
-const KEY_CTRL_D = "\x04";
-const KEY_CTRL_U = "\x15";
 const OSC_INTRODUCER = 0x5d;
 const DCS_INTRODUCER = 0x50;
 const APC_INTRODUCER = 0x5f;
@@ -104,34 +101,6 @@ export function statusLine(left: string, right: string, cols: number): string {
   return `${ESC}[7m${line}${ESC}[0m`;
 }
 
-export function markdownKeys(input: Input): Key | null {
-  if (input.type === "sequence") {
-    if (input.final === "A") return { type: "scroll", delta: { kind: "lines", n: -1 } };
-    if (input.final === "B") return { type: "scroll", delta: { kind: "lines", n: 1 } };
-    return null;
-  }
-  switch (input.char) {
-    case "q":
-    case KEY_CTRL_C:
-      return { type: "quit" };
-    case "t":
-      return { type: "theme" };
-    case " ":
-    case KEY_CTRL_D:
-      return { type: "scroll", delta: { kind: "halfpage", dir: 1 } };
-    case KEY_CTRL_U:
-      return { type: "scroll", delta: { kind: "halfpage", dir: -1 } };
-    case "g":
-      return { type: "scroll", delta: { kind: "top" } };
-    case "G":
-      return { type: "scroll", delta: { kind: "bottom" } };
-    default:
-      return null;
-  }
-}
-
-export const markdownControls: Controls = { modes: [ALT_SCROLL], keymap: markdownKeys };
-
 export class Term {
   private alt = false;
   private buffer = Buffer.alloc(0);
@@ -143,7 +112,7 @@ export class Term {
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
-  constructor(private readonly controls: Controls = markdownControls) {}
+  constructor(private readonly controls: Controls) {}
 
   size(): ScreenSize {
     return { cols: process.stdout.columns, rows: process.stdout.rows };
