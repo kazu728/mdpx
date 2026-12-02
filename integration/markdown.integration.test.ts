@@ -43,9 +43,10 @@ function luminance(color: string): number {
 describe.skipIf(!exe)("markdown page", () => {
   const frames: string[] = [];
   const follows: boolean[] = [];
+  const blocked: string[] = [];
   const events: ScreencastEvents = {
     frame: async (png) => void frames.push(png),
-    blocked: () => {},
+    blocked: (target) => void blocked.push(target),
     navigated: () => {},
     dialog: () => {},
     following: (on) => void follows.push(on),
@@ -85,7 +86,6 @@ describe.skipIf(!exe)("markdown page", () => {
   const painted = () => browserPage.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
 
   async function show(markdown: string): Promise<void> {
-    if (browserPage.url() !== shellUrl) await browserPage.goto(shellUrl);
     writeFileSync(mdPath, markdown);
     await page.setTheme("light");
     await page.scroll({ kind: "top" });
@@ -449,21 +449,27 @@ describe.skipIf(!exe)("markdown page", () => {
     expect(await text()).toContain("after the links");
   }, 30000);
 
-  test("while the page shows another file, t and saves leave it there, and the file is shown in full on coming back", async () => {
-    const other = join(docs, "other.html");
-    writeFileSync(other, '<!doctype html><p id="other">other page</p>');
-    await show("[other](other.html)");
-    await Promise.all([browserPage.waitForNavigation(), browserPage.click('a[href="other.html"]')]);
-    expect(browserPage.url()).toBe(pathToFileURL(other).href);
-
-    await page.setTheme("dark");
-    await save("saved while away");
-    expect(await browserPage.evaluate(() => document.getElementById("other") !== null)).toBe(true);
-
-    await browserPage.goto(shellUrl);
-    await page.reload();
-    expect(await text()).toContain("saved while away");
-    expect(await browserPage.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe("rgb(13, 17, 23)");
+  test("a link to another file or a site leaves the page showing the file, and names where it leads", async () => {
+    mkdirSync(join(docs, "sub"), { recursive: true });
+    writeFileSync(join(docs, "sub", "メモ 1.md"), "# other");
+    const links: [link: string, named: string][] = [
+      ['<a href="sub/メモ 1.md">same window</a>', "sub/メモ 1.md"],
+      ['<a href="sub/メモ 1.md#part" target="_blank">new window</a>', "sub/メモ 1.md"],
+      ['<a href="missing.txt">missing</a>', "missing.txt"],
+      ['<a href="../above.md">above</a>', "../above.md"],
+      ['<a href="./">directory</a>', "."],
+      ['<a href="https://example.com/a%20b">site</a>', "https://example.com/a%20b"],
+    ];
+    await show(links.map(([link]) => link).join("\n\n"));
+    for (const [i, [, named]] of links.entries()) {
+      blocked.length = 0;
+      await (await browserPage.$$("article a"))[i]!.click();
+      await until(() => blocked.length > 0);
+      expect(blocked).toEqual([named]);
+      expect(browserPage.url()).toBe(shellUrl);
+    }
+    await save("saved after the links");
+    expect(await text()).toContain("saved after the links");
   }, 30000);
 
   test("a file that cannot be read leaves the page as it was", async () => {

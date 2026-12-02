@@ -36,6 +36,9 @@ sideways under the pointer, as on GitHub. Blocks that changed in the last save a
 in the left margin for a moment, and text added above the view does not move what you are
 reading.
 
+A link within the file scrolls to its target. A link to another file or a site is not
+followed; where it leads is shown in the status line.
+
 ```sh
 mdpx <file.html>
 mdpx <file.svg>

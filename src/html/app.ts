@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
@@ -7,7 +7,7 @@ import type { Controls, Input, Key, ScrollDelta, Term } from "../term.ts";
 import type { Theme } from "../theme.ts";
 import { resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
 import { InputQueue, keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
-import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
+import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
 const SCALE = 2;
@@ -28,14 +28,6 @@ export function htmlKeys(input: Input): Key {
 }
 
 export const htmlControls: Controls = { modes: [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS], keymap: htmlKeys };
-
-function filePath(url: string): string | null {
-  try {
-    return fileURLToPath(url);
-  } catch {
-    return null;
-  }
-}
 
 function dialogNotice(type: DialogType, message: string): string {
   const text = message.replace(/\s+/g, " ").trim();

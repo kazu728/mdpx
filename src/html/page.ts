@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import type { CDPSession, Dialog, Frame, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
 import type { Theme } from "../theme.ts";
@@ -34,14 +35,23 @@ export interface PageEvents {
 
 const isFile = (url: string) => url.startsWith("file:");
 
+export function filePath(url: string): string | null {
+  try {
+    return fileURLToPath(url);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Keeps the page on file: URLs. Navigations of the main frame elsewhere are aborted, which leaves
- * the page as it was. A new window is closed at once; one for a file: URL opens in this page instead.
- * Frames inside the page load what they like.
+ * Keeps the page on the URLs it may show. Navigations of the main frame elsewhere are aborted, which
+ * leaves the page as it was. A new window is closed at once; one for a URL the page may show opens in
+ * this page instead. Frames inside the page load what they like.
  */
 async function guardNavigation(
   page: BrowserPage,
   session: CDPSession,
+  shows: (url: string) => boolean,
   blocked: (url: string) => void,
   closed: () => void,
 ): Promise<void> {
@@ -53,7 +63,7 @@ async function guardNavigation(
 
   browser.on("Fetch.requestPaused", ({ requestId, frameId, request }) => {
     const main = frameId === mainFrameId;
-    const allowed = main ? isFile(request.url) : !popups.has(frameId);
+    const allowed = main ? shows(request.url) : !popups.has(frameId);
     if (main && !allowed) blocked(request.url);
     const reply = allowed
       ? browser.send("Fetch.continueRequest", { requestId })
@@ -68,7 +78,7 @@ async function guardNavigation(
   });
 
   session.on("Page.windowOpen", ({ url }) => {
-    if (isFile(url)) session.send("Page.navigate", { url }).catch(() => {});
+    if (shows(url)) session.send("Page.navigate", { url }).catch(() => {});
     else blocked(url);
   });
 
@@ -157,6 +167,7 @@ export class HtmlPage {
     geometry: FrameGeometry,
     theme: Theme,
     events: PageEvents,
+    shows: (url: string) => boolean = isFile,
   ): Promise<HtmlPage> {
     const session = await page.createCDPSession();
     const html = new HtmlPage(page, session, geometry, (png) => events.frame(png));
@@ -169,7 +180,7 @@ export class HtmlPage {
     await session.send("Page.enable");
     // Once a new window has been opened, Chrome sends frames of the headless window's own size
     // instead of the viewport's, until the viewport is set again.
-    await guardNavigation(page, session, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
+    await guardNavigation(page, session, shows, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
     await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stepSelectByArrows})()`, worldName: WORLD });
     await html.setViewport();
     await html.emulateTheme(theme);

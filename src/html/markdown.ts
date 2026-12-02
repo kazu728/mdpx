@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
@@ -20,7 +20,7 @@ import {
 } from "./app.ts";
 import type { FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
-import { HtmlPage } from "./page.ts";
+import { filePath, HtmlPage } from "./page.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -324,6 +324,11 @@ export async function writeShell(shellPath: string, mdDir: string): Promise<void
   await writeFile(shellPath, shellHtml(mdDir, resolveAssets(), randomUUID()));
 }
 
+function linkName(url: string, mdDir: string): string {
+  const path = filePath(url);
+  return path === null ? url : relative(mdDir, path) || ".";
+}
+
 async function untilReady(page: BrowserPage): Promise<void> {
   const end = performance.now() + READY_TIMEOUT_MS;
   while (!(await page.evaluate(() => window.__mdpxDocument !== undefined).catch(() => false))) {
@@ -339,7 +344,6 @@ export class MarkdownPage implements ScreencastPage {
     private readonly page: HtmlPage,
     private readonly browserPage: BrowserPage,
     private readonly mdPath: string,
-    private readonly shellUrl: string,
     private theme: Theme,
   ) {}
 
@@ -351,11 +355,17 @@ export class MarkdownPage implements ScreencastPage {
     theme: Theme,
     events: ScreencastEvents,
   ): Promise<MarkdownPage> {
-    const shellUrl = pathToFileURL(paths.shellPath).href;
     await browserPage.exposeFunction(FOLLOWING_BINDING, (on: boolean) => events.following(on));
-    const page = await HtmlPage.open(browserPage, shellUrl, geometry, theme, events);
+    const page = await HtmlPage.open(
+      browserPage,
+      pathToFileURL(paths.shellPath).href,
+      geometry,
+      theme,
+      { ...events, blocked: (url) => events.blocked(linkName(url, dirname(paths.mdPath))) },
+      (url) => filePath(url) === paths.shellPath,
+    );
     await untilReady(browserPage);
-    const markdown = new MarkdownPage(page, browserPage, paths.mdPath, shellUrl, theme);
+    const markdown = new MarkdownPage(page, browserPage, paths.mdPath, theme);
     await markdown.reload();
     return markdown;
   }
@@ -377,7 +387,7 @@ export class MarkdownPage implements ScreencastPage {
   }
 
   async scroll(delta: ScrollDelta): Promise<void> {
-    const moved = await this.inShell(() => this.browserPage.evaluate((d) => window.__mdpxDocument?.scroll(d), delta));
+    const moved = await this.browserPage.evaluate((d) => window.__mdpxDocument?.scroll(d), delta);
     if (moved) this.page.expectFrame();
   }
 
@@ -398,7 +408,7 @@ export class MarkdownPage implements ScreencastPage {
     return turn;
   }
 
-  /** A file that cannot be read, as while an editor replaces it, or a page moved to another document, is left as it is. */
+  /** A file that cannot be read, as while an editor replaces it, leaves the page as it is. */
   private async sync(mark: boolean): Promise<void> {
     const { mdPath, theme } = this;
     let blocks: Block[];
@@ -407,17 +417,8 @@ export class MarkdownPage implements ScreencastPage {
     } catch {
       return;
     }
-    const changed = await this.inShell(() => this.browserPage.evaluate((b, t, m) => window.__mdpxDocument?.sync(b, t, m), blocks, theme, mark));
+    const changed = await this.browserPage.evaluate((b, t, m) => window.__mdpxDocument?.sync(b, t, m), blocks, theme, mark);
     if (changed) this.page.expectFrame();
-  }
-
-  private async inShell<T>(run: () => Promise<T>): Promise<T | undefined> {
-    try {
-      return await run();
-    } catch (e) {
-      if (this.browserPage.mainFrame().url() === this.shellUrl) throw e;
-      return undefined;
-    }
   }
 }
 
