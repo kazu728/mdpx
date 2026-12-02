@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, mock, test } from "node:test";
-import { FakeTerminal } from "../test/fake-terminal.ts";
+import { FakeTerminal } from "./fake-terminal.ts";
 import { resolveFrameGeometry } from "./geometry.ts";
 import { frameEscape, resizeEscape, sanitizeTerminalBlock, statusEscape, Terminal, type Input } from "./terminal.ts";
 

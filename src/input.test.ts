@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { FakeTerminal } from "../test/fake-terminal.ts";
+import { FakeTerminal } from "./fake-terminal.ts";
 import { resolveFrameGeometry } from "./geometry.ts";
 import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent, type MouseReport } from "./input.ts";
 import { Terminal, type Input } from "./terminal.ts";

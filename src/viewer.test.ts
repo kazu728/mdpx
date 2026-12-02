@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
-import { fakePng } from "../test/fake-png.ts";
-import { FakeTerminal } from "../test/fake-terminal.ts";
+import { fakePng } from "./fake-png.ts";
+import { FakeTerminal } from "./fake-terminal.ts";
 import { resolveFrameGeometry, type FrameGeometry, type ScreenSize } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 import type { PageEvents } from "./page.ts";
