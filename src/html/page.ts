@@ -6,8 +6,9 @@ import { pngFits, type FrameGeometry } from "./geometry.ts";
 import { retryThroughHandover } from "./handover.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 import { Screencast } from "./screencast.ts";
+import { stepSelectByArrows } from "./select.ts";
 
-const RESTORE_WORLD = "mdpx";
+const WORLD = "mdpx";
 const RESTORE_QUIET_MS = 3000;
 const FOCUS_ANSWER_MS = 200;
 
@@ -169,6 +170,7 @@ export class HtmlPage {
     // Once a new window has been opened, Chrome sends frames of the headless window's own size
     // instead of the viewport's, until the viewport is set again.
     await guardNavigation(page, session, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
+    await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stepSelectByArrows})()`, worldName: WORLD });
     await html.setViewport();
     await html.emulateTheme(theme);
     const { errorText } = await session.send("Page.navigate", { url });
@@ -237,7 +239,7 @@ export class HtmlPage {
     const { cssLayoutViewport } = await this.session.send("Page.getLayoutMetrics");
     const args = [path, cssLayoutViewport.pageX, cssLayoutViewport.pageY, RESTORE_QUIET_MS].map((a) => JSON.stringify(a));
     const source = `(${restoreScroll})(${args.join()})`;
-    const { identifier } = await this.session.send("Page.addScriptToEvaluateOnNewDocument", { source, worldName: RESTORE_WORLD });
+    const { identifier } = await this.session.send("Page.addScriptToEvaluateOnNewDocument", { source, worldName: WORLD });
     return identifier;
   }
 
