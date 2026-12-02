@@ -6,14 +6,13 @@ import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
-import { HERDR_FILE_TRANSFER_BYTES } from "../src/geometry.ts";
-import { HTML_QUIT_KEYS, HtmlApp } from "../src/html/app.ts";
-import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
-import { keyEvents } from "../src/html/input.ts";
-import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
-import { Term } from "../src/term.ts";
-import { FakeTerminal } from "../src/test-terminal.ts";
+import { HERDR_FILE_TRANSFER_BYTES, resolveFrameGeometry, type FrameGeometry } from "../src/geometry.ts";
+import { keyEvents } from "../src/input.ts";
+import { Page, type DialogType, type PageEvents } from "../src/page.ts";
+import { Terminal } from "../src/terminal.ts";
+import { Viewer } from "../src/viewer.ts";
 import { watchFile } from "../src/watch.ts";
+import { FakeTerminal } from "./fake-terminal.ts";
 
 const exe = await resolveExecutable();
 
@@ -25,7 +24,8 @@ const ESC = "\x1b";
 const PNG_IHDR_WIDTH_OFFSET = 16;
 const PNG_IHDR_HEIGHT_OFFSET = 20;
 
-const fixture = (name: string) => pathToFileURL(resolve(import.meta.dirname, "fixtures", name)).href;
+const fixturePath = (name: string) => resolve(import.meta.dirname, "fixtures", name);
+const fixture = (name: string) => pathToFileURL(fixturePath(name)).href;
 
 function fits(png: string, g: FrameGeometry): boolean {
   const data = Buffer.from(png, "base64");
@@ -56,6 +56,7 @@ function recorder(): PageEvents & {
     blocked: (url: string) => void seen.stopped.push(url),
     navigated: (url: string) => void seen.visited.push(url),
     dialog: (type: DialogType, message: string) => void seen.dialogs.push([type, message]),
+    following: () => {},
     reset() {
       seen.frames.length = seen.stopped.length = seen.visited.length = seen.dialogs.length = 0;
     },
@@ -129,12 +130,12 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
   const seen = recorder();
   let chrome: Chrome;
   let browserPage: BrowserPage;
-  let page: HtmlPage;
+  let page: Page;
 
   before(async () => {
     chrome = new Chrome(exe!);
-    browserPage = await chrome.launch(launchOptions(SCALE));
-    page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, seen);
+    browserPage = await chrome.launch(SCALE);
+    page = await Page.open(browserPage, fixturePath("page.html"), null, PANE, seen);
   });
 
   after(async () => {
@@ -289,11 +290,12 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
   });
 
   async function terminal(): Promise<(bytes: string) => void> {
-    const path = resolve(import.meta.dirname, "fixtures", "controls.html");
-    const app = new HtmlApp({
-      term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
+    const fake = new FakeTerminal(SCREEN);
+    const terminal = new Terminal("\x03", fake.stdin, fake.stdout);
+    const viewer = new Viewer({
+      terminal,
       cell: CELL,
-      path,
+      path: fixturePath("controls.html"),
       frameBytes: null,
       open: async () => page,
       isShuttingDown: () => false,
@@ -301,10 +303,8 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
         throw e;
       },
     });
-    const fake = new FakeTerminal(SCREEN);
-    const term = new Term(HTML_QUIT_KEYS, fake.stdin, fake.stdout);
-    term.enableInput();
-    term.onInput((input) => app.input(input));
+    terminal.enableInput();
+    terminal.onInput((input) => viewer.input(input));
     await new Promise((r) => setTimeout(r, 0));
     return (bytes) => fake.type(bytes);
   }

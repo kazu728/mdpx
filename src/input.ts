@@ -1,6 +1,6 @@
 import type { Protocol } from "puppeteer-core";
-import type { Input } from "../term.ts";
 import type { FrameGeometry } from "./geometry.ts";
+import type { Input } from "./terminal.ts";
 
 export type MouseEvent = Protocol.Input.DispatchMouseEventRequest;
 export type KeyEvent = Protocol.Input.DispatchKeyEventRequest;

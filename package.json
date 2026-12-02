@@ -1,9 +1,11 @@
 {
   "name": "mdpx-cli",
   "version": "0.1.9",
-  "description": "Markdown preview in your terminal, with math, Mermaid diagrams, and GitHub styling",
+  "description": "Markdown preview in your terminal, with math, Mermaid diagrams, and GitHub styling; also shows HTML and SVG files",
   "keywords": [
     "markdown",
+    "html",
+    "svg",
     "preview",
     "terminal",
     "cli",
@@ -32,8 +34,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test 'src/**/*.test.ts'",
-    "test:integration": "node --test --test-concurrency=1 --test-force-exit --test-timeout=60000 'integration/**/*.test.ts'",
-    "test:end-to-end": "node --test --test-force-exit --test-timeout=60000 integration/end-to-end.test.ts",
+    "test:integration": "node --test --test-concurrency=1 --test-force-exit --test-timeout=60000 'test/**/*.test.ts'",
+    "test:end-to-end": "node --test --test-force-exit --test-timeout=60000 test/end-to-end.test.ts",
     "typecheck": "tsc",
     "prepublishOnly": "npm run build"
   },

@@ -49,11 +49,6 @@ function isSnap(executable: string): boolean {
   return text.startsWith("#!") && text.includes("/snap/bin/");
 }
 
-export interface LaunchOptions {
-  args?: readonly string[];
-  ignoreDefaultArgs?: readonly string[];
-}
-
 export class Chrome {
   readonly executablePath: string;
   private browser: Browser | null = null;
@@ -62,12 +57,13 @@ export class Chrome {
     this.executablePath = executablePath;
   }
 
-  async launch(options: LaunchOptions = {}): Promise<Page> {
+  async launch(scale: number): Promise<Page> {
     // No --allow-file-access-from-files: body scripts could read local files over XHR.
     this.browser = await puppeteer.launch({
       executablePath: this.executablePath,
-      args: [...(options.args ?? [])],
-      ignoreDefaultArgs: [...(options.ignoreDefaultArgs ?? [])],
+      // Emulating the scale instead would make the screencast send frames at 1x.
+      args: [`--force-device-scale-factor=${scale}`],
+      ignoreDefaultArgs: ["--hide-scrollbars"],
       // pipe:true avoids an unauthenticated CDP port on 127.0.0.1 for the whole session.
       pipe: true,
       // Shutdown is funnelled through main; puppeteer handlers would exit(130) or orphan us.

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { Term, type Input } from "../term.ts";
-import { FakeTerminal } from "../test-terminal.ts";
+import { FakeTerminal } from "../test/fake-terminal.ts";
 import { resolveFrameGeometry } from "./geometry.ts";
 import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent, type MouseReport } from "./input.ts";
+import { Terminal, type Input } from "./terminal.ts";
 
 const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };
@@ -11,11 +11,11 @@ const G = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, 2, null);
 
 function read(...chunks: (string | Buffer)[]): Input[] {
   const inputs: Input[] = [];
-  const terminal = new FakeTerminal();
-  const term = new Term("", terminal.stdin, terminal.stdout);
+  const fake = new FakeTerminal();
+  const term = new Terminal("", fake.stdin, fake.stdout);
   term.enableInput();
   term.onInput((input) => inputs.push(input));
-  for (const chunk of chunks) terminal.type(chunk);
+  for (const chunk of chunks) fake.type(chunk);
   return inputs;
 }
 

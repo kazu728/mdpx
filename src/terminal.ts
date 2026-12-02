@@ -1,6 +1,5 @@
 import stringWidth from "string-width";
-import { deleteAll } from "./kitty.ts";
-import type { CellSize, ScreenSize } from "./geometry.ts";
+import type { CellSize, FrameGeometry, ScreenSize } from "./geometry.ts";
 
 const ESC = "\x1b";
 const ALT_ENTER = `${ESC}[?1049h`;
@@ -9,8 +8,19 @@ const setMode = (mode: number) => `${ESC}[?${mode}h`;
 const resetMode = (mode: number) => `${ESC}[?${mode}l`;
 const HIDE_CURSOR = `${ESC}[?25l`;
 const SHOW_CURSOR = `${ESC}[?25h`;
-// CSI 2J wipes stored kitty images; only safe before the first transfer. Later frames use CSI 0J.
+const HOME = `${ESC}[H`;
+// Unlike CSI J, CSI 2J also deletes the kitty images.
 const CLEAR_SCREEN = `${ESC}[2J`;
+const ERASE_BELOW = `${ESC}[J`;
+const cursorTo = (row: number, col: number) => `${ESC}[${row};${col}H`;
+const SYNC_START = `${ESC}[?2026h`;
+const SYNC_END = `${ESC}[?2026l`;
+const APC_START = `${ESC}_G`;
+const APC_END = `${ESC}\\`;
+const MAX_PAYLOAD_CHUNK_SIZE = 4096;
+const IMAGE_ID = 1;
+const PLACEMENT_ID = 1;
+const DELETE_IMAGES = `${APC_START}a=d,d=A${APC_END}`;
 const MOUSE_ANY_MOTION = 1003;
 const MOUSE_SGR = 1006;
 const MOUSE_SGR_PIXELS = 1016;
@@ -18,14 +28,14 @@ const MOUSE_MODES = [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS];
 
 export type Input = { type: "char"; char: string } | { type: "sequence"; params: string; final: string };
 
-export interface TermInput {
+export interface TerminalInput {
   setRawMode(on: boolean): unknown;
   resume(): unknown;
   pause(): unknown;
   on(event: "data", listener: (chunk: Buffer) => void): unknown;
 }
 
-export interface TermOutput {
+export interface TerminalOutput {
   readonly columns: number;
   readonly rows: number;
   write(data: string, written?: () => void): unknown;
@@ -93,20 +103,35 @@ function truncateToDisplayWidth(
   return { text: truncatedText, displayWidth };
 }
 
-export function statusLine(left: string, right: string, cols: number): string {
-  const { text, displayWidth: leftW } = truncateToDisplayWidth(left.replace(/[\x00-\x1f\x7f]/g, "?"), cols);
-  const rightW = stringWidth(right);
-  const line =
-    leftW + 1 + rightW <= cols
-      ? text + " ".repeat(cols - leftW - rightW) + right
-      : text + " ".repeat(cols - leftW);
-  return `${ESC}[7m${line}${ESC}[0m`;
+/** Replaces the one image shown, at the top left, without moving the cursor. Nothing reads the replies, so q=2. */
+export function frameEscape(pngBase64: string): string {
+  let transfer = "";
+  for (let i = 0; i < pngBase64.length; i += MAX_PAYLOAD_CHUNK_SIZE) {
+    const more = i + MAX_PAYLOAD_CHUNK_SIZE < pngBase64.length ? 1 : 0;
+    const keys = i === 0 ? `a=T,f=100,t=d,i=${IMAGE_ID},p=${PLACEMENT_ID},C=1,q=2,m=${more}` : `m=${more}`;
+    transfer += `${APC_START}${keys};${pngBase64.slice(i, i + MAX_PAYLOAD_CHUNK_SIZE)}${APC_END}`;
+  }
+  return SYNC_START + HOME + transfer + SYNC_END;
 }
 
-export class Term {
-  private readonly quitKeys: string;
-  private readonly stdin: TermInput;
-  private readonly stdout: TermOutput;
+export function statusEscape({ screen }: FrameGeometry, left: string, right: string): string {
+  const { text, displayWidth } = truncateToDisplayWidth(left.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"), screen.cols);
+  const rightWidth = stringWidth(right);
+  const line =
+    displayWidth + 1 + rightWidth <= screen.cols
+      ? text + " ".repeat(screen.cols - displayWidth - rightWidth) + right
+      : text + " ".repeat(screen.cols - displayWidth);
+  return `${cursorTo(screen.rows, 1)}${ESC}[7m${line}${ESC}[0m`;
+}
+
+export function resizeEscape(geometry: FrameGeometry, imageKept: boolean): string {
+  return imageKept ? cursorTo(geometry.rows + 1, 1) + ERASE_BELOW : CLEAR_SCREEN;
+}
+
+export class Terminal {
+  readonly quitKeys: string;
+  private readonly stdin: TerminalInput;
+  private readonly stdout: TerminalOutput;
   private alt = false;
   private buffer = Buffer.alloc(0);
   private readonly decoder = new TextDecoder();
@@ -118,7 +143,7 @@ export class Term {
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
-  constructor(quitKeys: string, stdin: TermInput, stdout: TermOutput) {
+  constructor(quitKeys: string, stdin: TerminalInput, stdout: TerminalOutput) {
     this.quitKeys = quitKeys;
     this.stdin = stdin;
     this.stdout = stdout;
@@ -290,7 +315,7 @@ export class Term {
   // Pausing still matters: keys typed while Chrome closes are left for the shell.
   restore(): void {
     const modes = MOUSE_MODES.toReversed().map(resetMode).join("");
-    if (this.alt) this.write(deleteAll() + SHOW_CURSOR + modes + ALT_EXIT);
+    if (this.alt) this.write(DELETE_IMAGES + SHOW_CURSOR + modes + ALT_EXIT);
     this.stdin.setRawMode(false);
     this.stdin.pause();
   }

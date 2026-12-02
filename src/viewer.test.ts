@@ -1,16 +1,46 @@
 import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
-import type { ScreenSize } from "../geometry.ts";
-import { Term } from "../term.ts";
-import { FakeTerminal } from "../test-terminal.ts";
-import { HTML_QUIT_KEYS, HtmlApp, type ScreencastEvents, type ScreencastPage } from "./app.ts";
-import { resolveFrameGeometry, type FrameGeometry } from "./geometry.ts";
+import { fakePng } from "../test/fake-png.ts";
+import { FakeTerminal } from "../test/fake-terminal.ts";
+import { resolveFrameGeometry, type FrameGeometry, type ScreenSize } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
-import { fakePng } from "./test-png.ts";
+import type { PageEvents } from "./page.ts";
+import { Terminal } from "./terminal.ts";
+import { FrameGate, Viewer, type ViewedPage } from "./viewer.ts";
 
 const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };
 const PATH = "/tmp/out/page.html";
+
+const G = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, 2, null);
+const SMALLER = resolveFrameGeometry({ cols: 80, rows: 25 }, CELL, 2, null);
+
+describe("FrameGate", () => {
+  test("sends only frames the size of the image, and never the same frame twice in a row", () => {
+    const gate = new FrameGate(G);
+    const a = fakePng(G.widthPx, G.heightPx, "a");
+    const b = fakePng(G.widthPx, G.heightPx, "b");
+    assert.equal(gate.accept(fakePng(G.widthPx, G.heightPx - 1, "a")), false);
+    assert.equal(gate.accept(fakePng(G.widthPx / 2, G.heightPx / 2, "a")), false);
+    assert.equal(gate.accept(a), true);
+    assert.equal(gate.accept(a), false);
+    assert.equal(gate.accept(b), true);
+    assert.equal(gate.accept(a), true);
+  });
+
+  test("after a resize, frames of the old size are dropped and the first new one is sent even if it repeats", () => {
+    const gate = new FrameGate(G);
+    const old = fakePng(G.widthPx, G.heightPx, "a");
+    assert.equal(gate.accept(old), true);
+    gate.expect(SMALLER);
+    assert.equal(gate.accept(old), false);
+    const fresh = fakePng(SMALLER.widthPx, SMALLER.heightPx, "a");
+    assert.equal(gate.accept(fresh), true);
+    assert.equal(gate.accept(fresh), false);
+    gate.expect(SMALLER);
+    assert.equal(gate.accept(fresh), true);
+  });
+});
 
 class Deferred<T> {
   resolve!: (value: T) => void;
@@ -21,19 +51,24 @@ class Deferred<T> {
   });
 }
 
-function setup({ screen = { cols: 104, rows: 33 } as ScreenSize, path = PATH }: { screen?: ScreenSize; path?: string } = {}) {
+function setup({
+  screen = { cols: 104, rows: 33 } as ScreenSize,
+  path = PATH,
+  quitKeys = "\x03",
+}: { screen?: ScreenSize; path?: string; quitKeys?: string } = {}) {
   const state = { screen, shuttingDown: false };
   const writes: string[] = [];
   const frames: string[] = [];
-  const opened = new Deferred<ScreencastPage>();
+  const opened = new Deferred<ViewedPage>();
   const resizes: { geometry: FrameGeometry; done: Deferred<void> }[] = [];
   const input: (MouseEvent | KeyEvent)[] = [];
   const reloads: Deferred<void>[] = [];
   const failures: unknown[] = [];
-  let events: ScreencastEvents | null = null;
+  let events: PageEvents | null = null;
   let openedAt: FrameGeometry | null = null;
-  const app = new HtmlApp({
-    term: {
+  const viewer = new Viewer({
+    terminal: {
+      quitKeys,
       size: () => state.screen,
       write: (s) => void writes.push(s),
       writeAndWait: async (s) => void frames.push(s),
@@ -52,7 +87,7 @@ function setup({ screen = { cols: 104, rows: 33 } as ScreenSize, path = PATH }: 
       return new Promise<never>(() => {});
     },
   });
-  const page: ScreencastPage = {
+  const page: ViewedPage = {
     resize: (geometry) => {
       const done = new Deferred<void>();
       resizes.push({ geometry, done });
@@ -69,17 +104,17 @@ function setup({ screen = { cols: 104, rows: 33 } as ScreenSize, path = PATH }: 
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const resize = (next: ScreenSize) => {
     state.screen = next;
-    app.resize(CELL);
+    viewer.resize(CELL);
   };
   const type = (s: string) => {
-    const terminal = new FakeTerminal();
-    const term = new Term(HTML_QUIT_KEYS, terminal.stdin, terminal.stdout);
-    term.enableInput();
-    term.onInput((input) => app.input(input));
-    terminal.type(s);
+    const fake = new FakeTerminal();
+    const terminal = new Terminal(quitKeys, fake.stdin, fake.stdout);
+    terminal.enableInput();
+    terminal.onInput((input) => viewer.input(input));
+    fake.type(s);
   };
   return {
-    app,
+    viewer,
     state,
     writes,
     frames,
@@ -97,7 +132,7 @@ function setup({ screen = { cols: 104, rows: 33 } as ScreenSize, path = PATH }: 
   };
 }
 
-describe("HtmlApp", () => {
+describe("Viewer", () => {
   test("opens the page at the measured size and shows the file name on the last row", () => {
     const t = setup();
     assert.deepEqual(t.openedAt(), resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, 2, null));
@@ -118,10 +153,27 @@ describe("HtmlApp", () => {
     assert.equal(t.frames.length, 2);
   });
 
-  test("a stopped navigation is named on the status line", () => {
+  test("a stopped navigation is named on the status line, a file by its path from the one on display", () => {
     const t = setup();
-    t.events().blocked("https://example.com/");
-    assert.ok(t.writes.at(-1)!.includes("page.html  blocked https://example.com/"));
+    for (const [url, name] of [
+      ["https://example.com/", "https://example.com/"],
+      ["file:///tmp/out/a%20b.txt?x#y", "a b.txt"],
+      ["file:///tmp/other.txt", "../other.txt"],
+      ["file:///tmp/out/", "."],
+      ["file://otherhost/x", "file://otherhost/x"],
+    ] as const) {
+      t.events().blocked(url);
+      assert.ok(t.writes.at(-1)!.includes(`page.html  blocked ${name} `), name);
+    }
+  });
+
+  test("the status line names every key that quits", () => {
+    for (const [quitKeys, hint] of [
+      ["\x03", " Ctrl-C:quit"],
+      ["\x03q", " Ctrl-C/q:quit"],
+    ] as const) {
+      assert.ok(setup({ quitKeys }).writes.at(-1)!.endsWith(`${hint}${ESC}[0m`));
+    }
   });
 
   test("a dialog is named on the status line by its type and its text, on one line and without control characters", () => {
@@ -217,7 +269,7 @@ describe("HtmlApp", () => {
       const t = setup();
       t.opened.resolve(t.page);
       await Promise.resolve();
-      t.app.resize({ cellWpx: 10, cellHpx: 20 });
+      t.viewer.resize({ cellWpx: 10, cellHpx: 20 });
       t.type(`${ESC}[<65;10;10M`);
       mock.timers.tick(16);
       assert.deepEqual(t.input, [{ type: "mouseWheel", x: 5, y: 5, deltaX: 0, deltaY: 10 }]);
@@ -228,8 +280,8 @@ describe("HtmlApp", () => {
 
   test("saves made while the page opens reload it once it has opened", async () => {
     const t = setup();
-    t.app.fileChanged();
-    t.app.fileChanged();
+    t.viewer.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
     assert.equal(t.reloads.length, 0);
     t.opened.resolve(t.page);
@@ -240,10 +292,10 @@ describe("HtmlApp", () => {
   test("saves made during a reload reload the page once more after it", async () => {
     const t = setup();
     t.opened.resolve(t.page);
-    t.app.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
-    t.app.fileChanged();
-    t.app.fileChanged();
+    t.viewer.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
     assert.equal(t.reloads.length, 1);
     t.reloads[0]!.resolve();
@@ -256,7 +308,7 @@ describe("HtmlApp", () => {
     t.opened.resolve(t.page);
     t.resize({ cols: 80, rows: 25 });
     await t.settle();
-    t.app.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
     assert.equal(t.reloads.length, 0);
     t.resizes[0]!.done.resolve();
@@ -268,14 +320,14 @@ describe("HtmlApp", () => {
     const t = setup();
     t.opened.resolve(t.page);
     t.events().navigated("file:///tmp/out/next.html");
-    t.app.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
     t.events().navigated("file:///tmp/other/page.html");
-    t.app.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
     assert.equal(t.reloads.length, 0);
     t.events().navigated("file:///tmp/out/page.html?step=2");
-    t.app.fileChanged();
+    t.viewer.fileChanged();
     await t.settle();
     assert.equal(t.reloads.length, 1);
   });

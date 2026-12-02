@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, mock, test } from "node:test";
-import { deleteAll } from "./kitty.ts";
-import { sanitizeTerminalBlock, Term, type Input } from "./term.ts";
-import { FakeTerminal } from "./test-terminal.ts";
+import { FakeTerminal } from "../test/fake-terminal.ts";
+import { resolveFrameGeometry } from "./geometry.ts";
+import { frameEscape, resizeEscape, sanitizeTerminalBlock, statusEscape, Terminal, type Input } from "./terminal.ts";
 
 const ESC = "\x1b";
 
-describe("Term", () => {
+const CELL = { cellWpx: 14, cellHpx: 31 };
+const G = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, 2, null);
+const SMALLER = resolveFrameGeometry({ cols: 80, rows: 25 }, CELL, 2, null);
+
+describe("Terminal", () => {
   afterEach(() => {
     mock.timers.reset();
   });
@@ -15,7 +19,7 @@ describe("Term", () => {
 
   function terminal() {
     const fake = new FakeTerminal();
-    const term = new Term("\x03q", fake.stdin, fake.stdout);
+    const term = new Terminal("\x03q", fake.stdin, fake.stdout);
     term.enableInput();
     const read: (Input | typeof QUIT)[] = [];
     term.onQuit(() => read.push(QUIT));
@@ -140,7 +144,7 @@ describe("Term", () => {
       assert.equal(written.join(""), `${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[?1016h${ESC}[?25l${ESC}[2J`);
       written.length = 0;
       term.restore();
-      assert.equal(written.join(""), `${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
+      assert.equal(written.join(""), `${ESC}_Ga=d,d=A${ESC}\\${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
     });
   });
 
@@ -149,5 +153,54 @@ describe("Term", () => {
       assert.equal(sanitizeTerminalBlock(`Error: ${ESC}[31mx\n  at f\t(a.ts)\r`), "Error: ?[31mx\n  at f\t(a.ts)?");
       assert.equal(sanitizeTerminalBlock("café❤️.md"), "café❤️.md");
     });
+  });
+});
+
+const PROTOCOL_CHUNK_LIMIT = 4096;
+
+function commands(escape: string): { keys: Record<string, string>; payload: string }[] {
+  return [...escape.matchAll(/\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\/g)].map((m) => ({
+    keys: Object.fromEntries(m[1]!.split(",").map((kv) => kv.split("="))),
+    payload: m[2] ?? "",
+  }));
+}
+
+describe("frameEscape", () => {
+  test("splits a PNG into chunks the terminal reassembles into one fixed image, shown without moving the cursor", () => {
+    const png = "A".repeat(PROTOCOL_CHUNK_LIMIT * 2) + "B".repeat(10);
+    const chunks = commands(frameEscape(png));
+    assert.equal(chunks.map((c) => c.payload).join(""), png);
+    assert.equal(chunks.every((c) => c.payload.length <= PROTOCOL_CHUNK_LIMIT), true);
+    assert.deepEqual(chunks.map((c) => c.keys), [
+      { a: "T", f: "100", t: "d", i: "1", p: "1", C: "1", q: "2", m: "1" },
+      { m: "1" },
+      { m: "0" },
+    ]);
+  });
+
+  test("draws at the top left, in one synchronized update", () => {
+    const frame = frameEscape("Zm9v");
+    assert.ok(frame.startsWith(`${ESC}[?2026h${ESC}[H${ESC}_G`));
+    assert.ok(frame.endsWith(`m=0;Zm9v${ESC}\\${ESC}[?2026l`));
+  });
+});
+
+describe("statusEscape", () => {
+  test("fills the last row with the file name and notice, cut to the width and with control characters defused", () => {
+    const escape = statusEscape(SMALLER, "page.html  blocked https://example.com/\x1b[31m\u009b2J", "Ctrl-C:quit");
+    assert.equal(escape.startsWith(`${ESC}[25;1H${ESC}[7m`), true);
+    const line = escape.slice(`${ESC}[25;1H${ESC}[7m`.length, -`${ESC}[0m`.length);
+    assert.equal(line.length, 80);
+    assert.ok(line.startsWith("page.html  blocked https://example.com/?[31m?2J"));
+    assert.ok(line.endsWith("Ctrl-C:quit"));
+    const narrow = statusEscape(resolveFrameGeometry({ cols: 12, rows: 5 }, CELL, 2, null), "a-long-file-name.html", "Ctrl-C:quit");
+    assert.ok(narrow.includes(`${ESC}[7ma-long-file-${ESC}[0m`));
+  });
+});
+
+describe("resizeEscape", () => {
+  test("keeps the image when its size holds, clearing only below it; otherwise clears it too", () => {
+    assert.equal(resizeEscape(G, true), `${ESC}[33;1H${ESC}[J`);
+    assert.equal(resizeEscape(G, false), `${ESC}[2J`);
   });
 });

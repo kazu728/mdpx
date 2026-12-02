@@ -6,11 +6,10 @@ import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
-import type { ScreencastEvents } from "../src/html/app.ts";
-import { resolveFrameGeometry } from "../src/html/geometry.ts";
-import { keyEvents } from "../src/html/input.ts";
-import { MarkdownPage } from "../src/html/markdown.ts";
-import { launchOptions } from "../src/html/page.ts";
+import { resolveFrameGeometry } from "../src/geometry.ts";
+import { keyEvents } from "../src/input.ts";
+import { markdownShell } from "../src/markdown/page.ts";
+import { Page, type PageEvents } from "../src/page.ts";
 
 const exe = await resolveExecutable();
 
@@ -45,7 +44,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   const frames: string[] = [];
   const follows: boolean[] = [];
   const blocked: string[] = [];
-  const events: ScreencastEvents = {
+  const events: PageEvents = {
     frame: async (png) => void frames.push(png),
     blocked: (target) => void blocked.push(target),
     navigated: () => {},
@@ -58,7 +57,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   let mdUrl: string;
   let chrome: Chrome;
   let browserPage: BrowserPage;
-  let page: MarkdownPage;
+  let page: Page;
 
   before(async () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-markdown-")));
@@ -68,8 +67,8 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     writeFileSync(mdPath, "# start\n");
     mdUrl = pathToFileURL(mdPath).href;
     chrome = new Chrome(exe!);
-    browserPage = await chrome.launch(launchOptions(SCALE));
-    page = await MarkdownPage.open(browserPage, mdPath, PANE, events);
+    browserPage = await chrome.launch(SCALE);
+    page = await Page.open(browserPage, mdPath, markdownShell(mdPath), PANE, events);
   });
 
   after(async () => {
@@ -423,24 +422,24 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     assert.ok((await text()).includes("after the links"));
   });
 
-  test("a link to another file or a site leaves the page showing the file, and names where it leads", async () => {
+  test("a link to another file or a site leaves the page showing the file, and tells where it leads", async () => {
     mkdirSync(join(docs, "sub"), { recursive: true });
     writeFileSync(join(docs, "sub", "メモ 1.md"), "# other");
-    const links: [link: string, named: string][] = [
-      ['<a href="sub/メモ 1.md">same window</a>', "sub/メモ 1.md"],
-      ['<a href="sub/メモ 1.md#part" target="_blank">new window</a>', "sub/メモ 1.md"],
-      ['<a href="missing.txt">missing</a>', "missing.txt"],
-      ['<a href="doc.md?again">the file itself</a>', "doc.md"],
-      ['<a href="../above.md">above</a>', "../above.md"],
-      ['<a href="./">directory</a>', "."],
-      ['<a href="https://example.com/a%20b">site</a>', "https://example.com/a%20b"],
+    const links = [
+      { href: "sub/メモ 1.md" },
+      { href: "sub/メモ 1.md#part", target: "_blank" },
+      { href: "missing.txt" },
+      { href: "doc.md?again" },
+      { href: "../above.md" },
+      { href: "./" },
+      { href: "https://example.com/a%20b" },
     ];
-    await show(links.map(([link]) => link).join("\n\n"));
-    for (const [i, [, named]] of links.entries()) {
+    await show(links.map(({ href, target = "_self" }) => `<a href="${href}" target="${target}">link</a>`).join("\n\n"));
+    for (const [i, { href }] of links.entries()) {
       blocked.length = 0;
       await (await browserPage.$$("article a"))[i]!.click();
       await until(() => blocked.length > 0);
-      assert.deepEqual(blocked, [named]);
+      assert.deepEqual(blocked, [new URL(href, mdUrl).href]);
       assert.equal(shownUrl(), mdUrl);
     }
     await save("saved after the links");

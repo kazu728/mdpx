@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { detectFileTransferBytes, HERDR_FILE_TRANSFER_BYTES } from "../geometry.ts";
-import { pageScale, resolveFrameGeometry } from "./geometry.ts";
+import { detectFileTransferBytes, HERDR_FILE_TRANSFER_BYTES, pageScale, resolveFrameGeometry } from "./geometry.ts";
 
 describe("pageScale", () => {
   test("follows the cell's height in half steps, and never shrinks the page below one image px per CSS px", () => {
