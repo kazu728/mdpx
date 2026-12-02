@@ -270,10 +270,12 @@ describe.skipIf(!exe)("html page", () => {
   }, 30000);
 
   async function terminal(): Promise<(bytes: string) => void> {
+    const path = resolve(import.meta.dir, "fixtures", "controls.html");
     const app = new HtmlApp({
       term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
       cell: CELL,
-      path: resolve(import.meta.dir, "fixtures", "controls.html"),
+      path,
+      pagePath: path,
       frameBytes: null,
       open: async () => page,
       isShuttingDown: () => false,

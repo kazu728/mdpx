@@ -154,7 +154,7 @@ export function documentBaseUrl(mdDir: string): URL {
   return url;
 }
 
-async function imageVersions(html: string, mdDir: string): Promise<string> {
+export async function imageVersions(html: string, mdDir: string): Promise<string> {
   const versions = await Promise.all(
     imageSources(html).map(async (src) => {
       // Resolved the way the page resolves it; a URL the browser cannot parse shows no image.

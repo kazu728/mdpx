@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Page as BrowserPage } from "puppeteer-core";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
 import type { Controls, Input, Key, Term } from "../term.ts";
@@ -53,7 +54,10 @@ export interface ScreencastPage {
 export interface HtmlAppDeps {
   term: Pick<Term, "size" | "write" | "writeAndWait">;
   cell: CellSize;
+  /** The watched file, named on the status line. */
   path: string;
+  /** The file the page loads to show `path`: `path` itself, or a page that renders it. */
+  pagePath: string;
   frameBytes: number | null;
   open(geometry: FrameGeometry, theme: Theme, events: PageEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
@@ -152,8 +156,8 @@ export class HtmlApp {
 
   private navigated(url: string): void {
     const path = filePath(url);
-    this.document = path === null ? url : basename(path);
-    this.showsWatchedFile = path === this.deps.path;
+    this.showsWatchedFile = path === this.deps.pagePath;
+    this.document = this.showsWatchedFile ? basename(this.deps.path) : path === null ? url : basename(path);
     this.write(this.status());
   }
 
@@ -185,21 +189,35 @@ export interface HtmlSession {
 
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function startHtml(path: string, session: HtmlSession): HtmlApp {
+export async function launchPage(session: HtmlSession): Promise<BrowserPage> {
   const { chrome } = session;
+  const browserPage = await chrome
+    .launch(launchOptions(SCALE))
+    .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorMessage(e)}`));
+  browserPage.browser().once("disconnected", () => void session.shutdown(1, "Chrome exited"));
+  return browserPage;
+}
+
+export function screencastApp(
+  path: string,
+  pagePath: string,
+  session: HtmlSession,
+  open: HtmlAppDeps["open"],
+): HtmlApp {
   return new HtmlApp({
     term: session.term,
     cell: session.cell,
     path,
+    pagePath,
     frameBytes: detectFileTransferBytes(),
     isShuttingDown: session.isShuttingDown,
-    async open(geometry, theme, events) {
-      const browserPage = await chrome
-        .launch(launchOptions(SCALE))
-        .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorMessage(e)}`));
-      browserPage.browser().once("disconnected", () => void session.shutdown(1, "Chrome exited"));
-      return HtmlPage.open(browserPage, pathToFileURL(path).href, geometry, theme, events);
-    },
+    open,
     fail: (e) => session.shutdown(1, `Chrome failed: ${errorMessage(e)}`),
   });
+}
+
+export function startHtml(path: string, session: HtmlSession): HtmlApp {
+  return screencastApp(path, path, session, async (geometry, theme, events) =>
+    HtmlPage.open(await launchPage(session), pathToFileURL(path).href, geometry, theme, events),
+  );
 }

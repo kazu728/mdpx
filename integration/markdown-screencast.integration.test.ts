@@ -1,0 +1,240 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Page as BrowserPage } from "puppeteer-core";
+import { Chrome, resolveExecutable } from "../src/chrome.ts";
+import { resolveFrameGeometry } from "../src/html/geometry.ts";
+import { MarkdownPage, writeShell } from "../src/html/markdown.ts";
+import { launchOptions, type PageEvents } from "../src/html/page.ts";
+
+const exe = await resolveExecutable();
+
+const SCALE = 2;
+const CELL = { cellWpx: 14, cellHpx: 31 };
+const PANE = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, SCALE, null);
+
+async function until(check: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
+  const end = performance.now() + timeoutMs;
+  while (!(await check())) {
+    if (performance.now() > end) throw new Error(`timed out after ${timeoutMs}ms`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+const paragraphs = (from: number, to: number, word = "Paragraph") =>
+  Array.from({ length: to - from }, (_, i) => `${word} ${from + i}`).join("\n\n");
+
+const DETAILS = "<details>\n<summary>More</summary>\n\nHidden\n\n</details>";
+
+const svg = (width: number) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"><rect width="${width}" height="20" fill="red"/></svg>`;
+
+function luminance(color: string): number {
+  const [r, g, b] = color.match(/[\d.]+/g)!.map(Number);
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+// One Chrome for the whole file: under Bun, launching Chrome over a pipe now and then hangs.
+describe.skipIf(!exe)("markdown page", () => {
+  const frames: string[] = [];
+  const events: PageEvents = {
+    frame: async (png) => void frames.push(png),
+    blocked: () => {},
+    navigated: () => {},
+    dialog: () => {},
+  };
+  let dir: string;
+  let docs: string;
+  let mdPath: string;
+  let shellUrl: string;
+  let chrome: Chrome;
+  let browserPage: BrowserPage;
+  let page: MarkdownPage;
+
+  beforeAll(async () => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-markdown-")));
+    docs = join(dir, "docs");
+    const work = join(dir, "work");
+    mkdirSync(docs);
+    mkdirSync(work);
+    mdPath = join(docs, "doc.md");
+    writeFileSync(mdPath, "# start\n");
+    const shellPath = join(work, "shell.html");
+    shellUrl = pathToFileURL(shellPath).href;
+    await writeShell(shellPath, docs);
+    chrome = new Chrome(exe!);
+    browserPage = await chrome.launch(launchOptions(SCALE));
+    page = await MarkdownPage.open(browserPage, { shellPath, mdPath }, PANE, "light", events);
+  }, 30000);
+
+  afterAll(async () => {
+    await chrome?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const text = () => browserPage.evaluate(() => document.querySelector("article")!.textContent!);
+  const scrolled = () => browserPage.evaluate(() => scrollY);
+  const detailsOpen = () => browserPage.evaluate(() => document.querySelector("details")!.open);
+  const painted = () => browserPage.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+
+  async function show(markdown: string): Promise<void> {
+    if (browserPage.url() !== shellUrl) await browserPage.goto(shellUrl);
+    writeFileSync(mdPath, markdown);
+    await page.setTheme("light");
+    await browserPage.evaluate(() => scrollTo({ top: 0, left: 0, behavior: "instant" }));
+  }
+
+  async function save(markdown: string): Promise<void> {
+    writeFileSync(mdPath, markdown);
+    await page.reload();
+  }
+
+  async function openDetails(): Promise<void> {
+    await browserPage.click("summary");
+    await until(detailsOpen);
+    await browserPage.evaluate(() => void ((document.querySelector("details") as unknown as { kept: boolean }).kept = true));
+  }
+
+  const sameDetails = () =>
+    browserPage.evaluate(() => (document.querySelector("details") as unknown as { kept?: boolean }).kept === true);
+
+  test("a save replaces only the blocks that changed, so a details the reader opened stays open, and the change is painted", async () => {
+    await show(`${DETAILS}\n\nBefore`);
+    await openDetails();
+    frames.length = 0;
+    await save(`${DETAILS}\n\nAfter`);
+    expect(await text()).toContain("After");
+    expect(await detailsOpen()).toBe(true);
+    expect(await sameDetails()).toBe(true);
+    await until(() => frames.length > 0);
+  }, 30000);
+
+  test("text added above the view keeps what the reader is looking at in place", async () => {
+    const body = paragraphs(0, 120);
+    await show(body);
+    const top = (t: string) =>
+      browserPage.evaluate((t) => Array.from(document.querySelectorAll("p")).find((p) => p.textContent === t)!.getBoundingClientRect().top, t);
+    await browserPage.evaluate(() => Array.from(document.querySelectorAll("p")).find((p) => p.textContent === "Paragraph 60")!.scrollIntoView());
+    await painted();
+    const before = await top("Paragraph 60");
+    const scrolledBefore = await scrolled();
+    await save(`${paragraphs(0, 20, "Added")}\n\n${body}`);
+    await painted();
+    expect(Math.abs((await top("Paragraph 60")) - before)).toBeLessThan(1);
+    expect(await scrolled()).toBeGreaterThan(scrolledBefore);
+  }, 30000);
+
+  test("t switches the page, the code and the diagrams to the other theme, and a details the reader opened stays open", async () => {
+    await show(`${DETAILS}\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\n\`\`\`mermaid\ngraph LR\n  A --> B\n\`\`\``);
+    await openDetails();
+    const codeColor = () => browserPage.evaluate(() => getComputedStyle(document.querySelector("pre.shiki span span")!).color);
+    const nodeFill = () =>
+      browserPage.evaluate(() => {
+        const shape = document.querySelector("pre.mermaid svg .node :is(rect, polygon, path)");
+        return shape ? getComputedStyle(shape).fill : null;
+      });
+    await until(async () => (await nodeFill()) !== null, 15000);
+    const lightFill = (await nodeFill())!;
+    const lightCode = await codeColor();
+    expect(luminance(lightFill)).toBeGreaterThan(128);
+
+    await page.setTheme("dark");
+    expect(await browserPage.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe("rgb(13, 17, 23)");
+    expect(await codeColor()).not.toBe(lightCode);
+    expect(await detailsOpen()).toBe(true);
+    expect(await sameDetails()).toBe(true);
+    await until(async () => {
+      const fill = await nodeFill();
+      return fill !== null && luminance(fill) < 128;
+    }, 15000);
+  }, 60000);
+
+  test("a details the reader opened stays open when its own text is edited, and when t changes the code inside it", async () => {
+    const details = (text: string) => `<details>\n<summary>More</summary>\n\n${text}\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\n</details>`;
+    await show(`${details("first")}\n\nAfter`);
+    await openDetails();
+    await save(`${details("second")}\n\nAfter`);
+    expect(await text()).toContain("second");
+    expect(await detailsOpen()).toBe(true);
+    await page.setTheme("dark");
+    expect(await detailsOpen()).toBe(true);
+  }, 30000);
+
+  test("a wide table scrolled sideways stays where it was when one of its cells is edited", async () => {
+    const table = (cell: string) => {
+      const row = (c: (i: number) => string) => `| ${Array.from({ length: 30 }, (_, i) => c(i)).join(" | ")} |`;
+      return [row((i) => `column${i}`), row(() => "---"), row((i) => (i === 0 ? cell : `value${i}`))].join("\n");
+    };
+    const scrolledLeft = () => browserPage.evaluate(() => document.querySelector("table")!.scrollLeft);
+    await show(table("first"));
+    await browserPage.evaluate(() => void (document.querySelector("table")!.scrollLeft = 300));
+    expect(await scrolledLeft()).toBe(300);
+    await save(table("second"));
+    expect(await text()).toContain("second");
+    expect(await scrolledLeft()).toBe(300);
+  }, 30000);
+
+  test("an image replaced on disk is shown anew by the next save, and an edit beside an unchanged one keeps its URL", async () => {
+    const image = join(docs, "pic.svg");
+    const width = () => browserPage.evaluate(() => document.querySelector("img")?.naturalWidth ?? 0);
+    const src = () => browserPage.evaluate(() => document.querySelector("img")!.src);
+    writeFileSync(image, svg(40));
+    await show("![pic](pic.svg) first");
+    await until(async () => (await width()) === 40);
+    const first = await src();
+    await save("![pic](pic.svg) second");
+    expect(await text()).toContain("second");
+    expect(await src()).toBe(first);
+    writeFileSync(image, svg(80));
+    await save("![pic](pic.svg) third");
+    await until(async () => (await width()) === 80);
+  }, 30000);
+
+  test("a link to a fragment scrolls to its target or stays put, and the page keeps showing the file", async () => {
+    await show(`[to target](#target) [missing](#missing) [top](#)\n\n${paragraphs(0, 80)}\n\n<a id="target"></a>Target`);
+    await browserPage.click('a[href="#target"]');
+    await until(async () => (await scrolled()) > 0);
+    expect(browserPage.url()).toBe(shellUrl);
+
+    await browserPage.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    await browserPage.click('a[href="#missing"]');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await scrolled()).toBe(0);
+
+    await browserPage.evaluate(() => scrollTo({ top: 10, behavior: "instant" }));
+    await browserPage.click('a[href="#"]');
+    await until(async () => (await scrolled()) === 0);
+    expect(browserPage.url()).toBe(shellUrl);
+
+    await save("after the links");
+    expect(await text()).toContain("after the links");
+  }, 30000);
+
+  test("while the page shows another file, t and saves leave it there, and the file is shown in full on coming back", async () => {
+    const other = join(docs, "other.html");
+    writeFileSync(other, '<!doctype html><p id="other">other page</p>');
+    await show("[other](other.html)");
+    await Promise.all([browserPage.waitForNavigation(), browserPage.click('a[href="other.html"]')]);
+    expect(browserPage.url()).toBe(pathToFileURL(other).href);
+
+    await page.setTheme("dark");
+    await save("saved while away");
+    expect(await browserPage.evaluate(() => document.getElementById("other") !== null)).toBe(true);
+
+    await browserPage.goto(shellUrl);
+    await page.reload();
+    expect(await text()).toContain("saved while away");
+    expect(await browserPage.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe("rgb(13, 17, 23)");
+  }, 30000);
+
+  test("a file that cannot be read leaves the page as it was", async () => {
+    await show("kept");
+    unlinkSync(mdPath);
+    await page.reload();
+    expect(await text()).toContain("kept");
+    await save("back");
+    expect(await text()).toContain("back");
+  }, 30000);
+});

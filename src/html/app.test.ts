@@ -60,7 +60,7 @@ class Deferred<T> {
   });
 }
 
-function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
+function setup(screen: ScreenSize = { cols: 104, rows: 33 }, paths = { path: PATH, pagePath: PATH }) {
   const state = { screen, shuttingDown: false };
   const writes: string[] = [];
   const frames: string[] = [];
@@ -80,7 +80,7 @@ function setup(screen: ScreenSize = { cols: 104, rows: 33 }) {
       writeAndWait: async (s) => void frames.push(s),
     },
     cell: CELL,
-    path: PATH,
+    ...paths,
     frameBytes: null,
     open: (geometry, theme, e) => {
       openedAt = geometry;
@@ -357,6 +357,25 @@ describe("HtmlApp", () => {
     t.app.fileChanged();
     await t.settle();
     expect(t.reloads).toHaveLength(1);
+  });
+
+  test("a file shown through a page of its own is named on the status line, and its saves reach the page while it shows that page", async () => {
+    const t = setup(undefined, { path: "/tmp/docs/README.md", pagePath: "/tmp/out/shell.html" });
+    expect(t.writes.join("")).toContain(`${ESC}[7mREADME.md `);
+    t.opened.resolve(t.page);
+    t.events().navigated("file:///tmp/out/shell.html");
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mREADME.md `);
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(1);
+    t.reloads[0]!.resolve();
+    t.events().navigated("file:///tmp/docs/README.md");
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mREADME.md `);
+    t.app.fileChanged();
+    await t.settle();
+    expect(t.reloads).toHaveLength(1);
+    t.events().navigated("file:///tmp/docs/guide.html");
+    expect(t.writes.at(-1)).toContain(`${ESC}[7mguide.html `);
   });
 
   test("a page that fails to open or resize ends the session", async () => {

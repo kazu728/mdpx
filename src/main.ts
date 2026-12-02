@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
 import { resolveGeometry, type CellSize } from "./geometry.ts";
 import { htmlControls, startHtml } from "./html/app.ts";
+import { startMarkdownScreencast } from "./html/markdown.ts";
 import { Page, resolveAssets } from "./page.ts";
 import { Pipeline } from "./pipeline.ts";
 import { Scheduler } from "./scheduler.ts";
@@ -19,6 +20,7 @@ const CHROME_CLOSE_TIMEOUT_MS = 1500;
 const UNSUPPORTED_TERMINAL = "run this in a terminal that supports the kitty graphics protocol";
 const USAGE = "usage: mdpx <file.md | file.html | file.htm | file.svg>";
 const HTML_EXTENSIONS = new Set([".html", ".htm", ".svg"]);
+const MARKDOWN_SCREENCAST = process.env.MDPX_SCREENCAST === "1";
 
 function warn(msg: string): void {
   process.stderr.write(sanitizeTerminalBlock(`mdpx: ${msg}\n`));
@@ -111,7 +113,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
     );
   }
 
-  const term = new Term(html ? htmlControls : markdownControls);
+  const term = new Term(html || MARKDOWN_SCREENCAST ? htmlControls : markdownControls);
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);
@@ -165,7 +167,9 @@ async function runApp(path: string, html: boolean): Promise<void> {
       return shutdown(1, `cannot watch the directory: ${errorMessage(e)}`);
     }
     term.enterAltScreen();
-    app = html ? startHtml(path, session) : await startMarkdown(path, session);
+    if (html) app = startHtml(path, session);
+    else if (MARKDOWN_SCREENCAST) app = await startMarkdownScreencast(path, session);
+    else app = await startMarkdown(path, session);
   } catch (e) {
     return shutdown(1, errorText(e));
   }

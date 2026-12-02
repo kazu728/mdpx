@@ -207,6 +207,10 @@ export class HtmlPage {
     this.screencast.expectFrame();
   }
 
+  expectFrame(): void {
+    this.screencast.expectFrame();
+  }
+
   /** The position is read once and kept until the reader moves the page: a page still coming back would read short of it. */
   async reload(): Promise<void> {
     const path = new URL(this.document).pathname;

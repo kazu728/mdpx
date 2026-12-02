@@ -1,0 +1,301 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import type { Page as BrowserPage } from "puppeteer-core";
+import { ARTICLE_MAX_WIDTH_CSS } from "../geometry.ts";
+import { documentBaseUrl, imageVersions, renderDocument } from "../markdown.ts";
+import { contentSecurityPolicy, resolveAssets, type Assets } from "../page.ts";
+import { PAGE_BACKGROUND, type Theme } from "../theme.ts";
+import { launchPage, screencastApp, type HtmlApp, type HtmlSession, type ScreencastPage } from "./app.ts";
+import type { FrameGeometry } from "./geometry.ts";
+import type { KeyEvent, MouseEvent } from "./input.ts";
+import { HtmlPage, type PageEvents } from "./page.ts";
+
+const READY_TIMEOUT_MS = 15000;
+const READY_POLL_MS = 20;
+
+interface Block {
+  key: string;
+  html: string;
+  images: string;
+}
+
+declare global {
+  interface Window {
+    __mdpxDocument?: { sync(blocks: Block[], theme: Theme): boolean };
+  }
+}
+
+/**
+ * Runs in the page. Each block sits in a wrapper keyed by its content, and a sync keeps every
+ * wrapper whose key is still there, so whatever the reader opened inside it stays open, and
+ * Chrome's scroll anchoring keeps the reader's place when blocks above change.
+ */
+const RUNTIME = String.raw`
+(function (config) {
+  const article = document.querySelector("article.markdown-body");
+  let mermaidLoad = null;
+  let mermaidTheme = null;
+  let drawing = Promise.resolve();
+  function loadMermaid() {
+    return (mermaidLoad ??= new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = config.mermaidJs;
+      s.nonce = config.nonce;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error("mermaid failed to load"));
+      document.head.appendChild(s);
+    }));
+  }
+  // Mermaid replaces a diagram's source with its SVG, so the source is kept to draw it again in another theme.
+  async function drawDiagrams(theme) {
+    const stale = Array.from(article.querySelectorAll("pre.mermaid")).filter((node) => node.dataset.theme !== theme);
+    if (!stale.length) return;
+    await loadMermaid();
+    if (mermaidTheme !== theme) {
+      mermaid.initialize({ startOnLoad: false, theme: theme === "dark" ? "dark" : "default" });
+      mermaidTheme = theme;
+    }
+    for (const node of stale) {
+      if (node.dataset.source === undefined) node.dataset.source = node.textContent;
+      else {
+        node.removeAttribute("data-processed");
+        node.textContent = node.dataset.source;
+      }
+      node.dataset.theme = theme;
+      try { await mermaid.run({ nodes: [node] }); } catch (e) {}
+    }
+  }
+  function applyTheme(theme) {
+    document.getElementById("mdpx-light").disabled = theme !== "light";
+    document.getElementById("mdpx-dark").disabled = theme !== "dark";
+    document.documentElement.style.background = config.background[theme];
+  }
+  // The base URL is the Markdown file's directory, where a link to a fragment would lead.
+  document.addEventListener("click", (event) => {
+    const href = event.target.closest?.("a[href]")?.getAttribute("href");
+    if (!href?.startsWith("#")) return;
+    event.preventDefault();
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch (e) {}
+    if (!id) return scrollTo({ top: 0 });
+    (document.getElementById(id) ?? document.getElementsByName(id)[0])?.scrollIntoView();
+  });
+  function createBlock(b) {
+    // A template parses each block on its own, so a tag left open cannot take in the next, and
+    // nothing in it loads or runs before the images are pointed at their files.
+    const template = document.createElement("template");
+    template.innerHTML = b.html;
+    // A document reuses an image it has loaded by URL, so the URL carries the versions of the
+    // block's image files: a file changed on disk is loaded anew, and an unchanged one is not.
+    for (const img of template.content.querySelectorAll("img[src]")) {
+      try {
+        const url = new URL(img.getAttribute("src"), document.baseURI);
+        if (url.protocol !== "file:") continue;
+        url.searchParams.set("mdpx", b.images);
+        img.setAttribute("src", url.href);
+      } catch (e) {}
+    }
+    const w = document.createElement("div");
+    w.className = "mdpx-block";
+    w.dataset.key = b.key;
+    w.append(template.content);
+    return w;
+  }
+  // A block whose content changed is made anew. Where new blocks take the places of as many old
+  // ones between the same kept blocks, each is taken for the one it replaces, and the reader's
+  // state in it carries over: what was opened stays open, and what was scrolled sideways stays there.
+  function counterparts(old, ordered, kept) {
+    const runs = (list) => {
+      const byAnchor = new Map();
+      let anchor = null;
+      for (const w of list) {
+        if (kept.has(w)) anchor = w;
+        else if (byAnchor.has(anchor)) byAnchor.get(anchor).push(w);
+        else byAnchor.set(anchor, [w]);
+      }
+      return byAnchor;
+    };
+    const before = runs(old);
+    const pairs = [];
+    for (const [anchor, fresh] of runs(ordered)) {
+      const gone = before.get(anchor);
+      if (gone?.length === fresh.length) fresh.forEach((w, i) => pairs.push([gone[i], w]));
+    }
+    return pairs;
+  }
+  function alike(from, to, selector) {
+    const a = from.querySelectorAll(selector);
+    const b = to.querySelectorAll(selector);
+    return a.length === b.length ? Array.from(a, (x, i) => [x, b[i]]) : [];
+  }
+  window.__mdpxDocument = {
+    sync(blocks, theme) {
+      applyTheme(theme);
+      const old = Array.from(article.children);
+      const pool = new Map();
+      for (const w of old) {
+        const list = pool.get(w.dataset.key);
+        if (list) list.push(w); else pool.set(w.dataset.key, [w]);
+      }
+      const ordered = blocks.map((b) => pool.get(b.key)?.shift() ?? createBlock(b));
+      const kept = new Set(ordered.filter((w) => w.parentNode === article));
+      const pairs = counterparts(old, ordered, kept);
+      for (const [from, to] of pairs) for (const [a, b] of alike(from, to, "details")) b.open = a.open;
+      const sideways = pairs
+        .flatMap(([from, to]) => alike(from, to, "table, pre"))
+        .filter(([a]) => a.scrollLeft > 0)
+        .map(([a, b]) => [b, a.scrollLeft]);
+      let changed = kept.size !== old.length || kept.size !== ordered.length;
+      for (const w of old) if (!kept.has(w)) w.remove();
+      let cursor = article.firstElementChild;
+      for (const w of ordered) {
+        if (w === cursor) cursor = cursor.nextElementSibling;
+        else { article.insertBefore(w, cursor); changed = true; }
+      }
+      for (const [element, left] of sideways) element.scrollLeft = left;
+      drawing = drawing.then(() => drawDiagrams(theme)).catch(() => {});
+      return changed;
+    },
+  };
+})
+`;
+
+function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
+  const href = (p: string) => pathToFileURL(p).href;
+  const config = { mermaidJs: href(assets.mermaidJs), nonce, background: PAGE_BACKGROUND };
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(nonce)}">
+<base href="${documentBaseUrl(mdDir).href}">
+<link id="mdpx-light" rel="stylesheet" href="${href(assets.githubMarkdownCss.light)}">
+<link id="mdpx-dark" rel="stylesheet" href="${href(assets.githubMarkdownCss.dark)}" disabled>
+<link rel="stylesheet" href="${href(assets.katexCss)}">
+<style>
+  html, body { margin: 0; padding: 0; }
+  html { background: ${PAGE_BACKGROUND.light}; }
+  .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
+  .markdown-body > .mdpx-block:first-child > :first-child { margin-top: 0 !important; }
+  .markdown-body > .mdpx-block:last-child > :last-child { margin-bottom: 0 !important; }
+</style>
+</head>
+<body>
+<article class="markdown-body"></article>
+<script nonce="${nonce}">${RUNTIME}(${JSON.stringify(config)});</script>
+</body>
+</html>
+`;
+}
+
+/** The page that shows the Markdown in `mdDir`, written to `shellPath`. */
+export async function writeShell(shellPath: string, mdDir: string): Promise<void> {
+  await writeFile(shellPath, shellHtml(mdDir, resolveAssets(), randomUUID()));
+}
+
+/** Code is rendered for one theme, so the theme stays out of the key and a switch replaces only the blocks it changes. */
+async function toBlock(html: string, mdDir: string): Promise<Block> {
+  const images = await imageVersions(html, mdDir);
+  const key = createHash("sha1").update(`${html}\0${images}`).digest("base64url").slice(0, 22);
+  return { key, html, images };
+}
+
+async function untilReady(page: BrowserPage): Promise<void> {
+  const end = performance.now() + READY_TIMEOUT_MS;
+  while (!(await page.evaluate(() => window.__mdpxDocument !== undefined).catch(() => false))) {
+    if (performance.now() > end) throw new Error("the Markdown page did not start");
+    await sleep(READY_POLL_MS);
+  }
+}
+
+export class MarkdownPage implements ScreencastPage {
+  private syncing: Promise<void> = Promise.resolve();
+
+  private constructor(
+    private readonly page: HtmlPage,
+    private readonly browserPage: BrowserPage,
+    private readonly mdPath: string,
+    private readonly shellUrl: string,
+    private theme: Theme,
+  ) {}
+
+  /** `browserPage` is a new page of a Chrome launched for HtmlPage. */
+  static async open(
+    browserPage: BrowserPage,
+    paths: { shellPath: string; mdPath: string },
+    geometry: FrameGeometry,
+    theme: Theme,
+    events: PageEvents,
+  ): Promise<MarkdownPage> {
+    const shellUrl = pathToFileURL(paths.shellPath).href;
+    const page = await HtmlPage.open(browserPage, shellUrl, geometry, theme, events);
+    await untilReady(browserPage);
+    const markdown = new MarkdownPage(page, browserPage, paths.mdPath, shellUrl, theme);
+    await markdown.reload();
+    return markdown;
+  }
+
+  resize(geometry: FrameGeometry): Promise<void> {
+    return this.page.resize(geometry);
+  }
+
+  takesText(): Promise<boolean> {
+    return this.page.takesText();
+  }
+
+  mouse(event: MouseEvent): Promise<void> {
+    return this.page.mouse(event);
+  }
+
+  key(event: KeyEvent): Promise<void> {
+    return this.page.key(event);
+  }
+
+  async setTheme(theme: Theme): Promise<void> {
+    this.theme = theme;
+    await this.reload();
+    await this.page.setTheme(theme);
+  }
+
+  /** Renders the file again and replaces the blocks that changed, one sync at a time. */
+  reload(): Promise<void> {
+    const turn = this.syncing.then(() => this.sync());
+    this.syncing = turn.catch(() => {});
+    return turn;
+  }
+
+  /** A file that cannot be read, as while an editor replaces it, or a page moved to another document, is left as it is. */
+  private async sync(): Promise<void> {
+    const { mdPath, theme } = this;
+    const mdDir = dirname(mdPath);
+    let blocks: Block[];
+    try {
+      const doc = await renderDocument(await readFile(mdPath, "utf8"), { theme, mdDir });
+      blocks = await Promise.all(doc.blocks.map(({ html }) => toBlock(html, mdDir)));
+    } catch {
+      return;
+    }
+    let changed: boolean | undefined;
+    try {
+      changed = await this.browserPage.evaluate((b, t) => window.__mdpxDocument?.sync(b, t), blocks, theme);
+    } catch (e) {
+      if (this.browserPage.mainFrame().url() === this.shellUrl) throw e;
+      return;
+    }
+    if (changed) this.page.expectFrame();
+  }
+}
+
+export async function startMarkdownScreencast(
+  mdPath: string,
+  session: HtmlSession & { tempDir(): Promise<string> },
+): Promise<HtmlApp> {
+  const shellPath = join(await session.tempDir(), "shell.html");
+  await writeShell(shellPath, dirname(mdPath));
+  return screencastApp(mdPath, shellPath, session, async (geometry, theme, events) =>
+    MarkdownPage.open(await launchPage(session), { shellPath, mdPath }, geometry, theme, events),
+  );
+}
