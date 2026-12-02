@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
 import { HERDR_FILE_TRANSFER_BYTES } from "../src/geometry.ts";
-import { HtmlApp, htmlControls } from "../src/html/app.ts";
+import { HTML_QUIT_KEYS, HtmlApp } from "../src/html/app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.ts";
 import { keyEvents } from "../src/html/input.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
@@ -134,7 +134,7 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
   before(async () => {
     chrome = new Chrome(exe!);
     browserPage = await chrome.launch(launchOptions(SCALE));
-    page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, "light", seen);
+    page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, seen);
   });
 
   after(async () => {
@@ -302,9 +302,9 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
       },
     });
     const fake = new FakeTerminal(SCREEN);
-    const term = new Term(htmlControls, fake.stdin, fake.stdout);
+    const term = new Term(HTML_QUIT_KEYS, fake.stdin, fake.stdout);
     term.enableInput();
-    term.onKey((k) => app.key(k));
+    term.onInput((input) => app.input(input));
     await new Promise((r) => setTimeout(r, 0));
     return (bytes) => fake.type(bytes);
   }

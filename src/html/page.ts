@@ -1,16 +1,16 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { CDPSession, Dialog, Frame, Page as BrowserPage, Protocol } from "puppeteer-core";
+import type { CDPSession, Dialog, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
 import { pngFits, type FrameGeometry } from "./geometry.ts";
 import { retryThroughHandover } from "./handover.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 import { Screencast } from "./screencast.ts";
 import { stepSelectByArrows } from "./select.ts";
+import { takeThemeKey } from "./theme-key.ts";
 
 const WORLD = "mdpx";
 const RESTORE_QUIET_MS = 3000;
-const FOCUS_ANSWER_MS = 200;
+const THEME_KEY_BINDING = "__mdpxThemeKey";
 
 export type Theme = "light" | "dark";
 
@@ -122,22 +122,6 @@ async function closePopup(browser: CDPSession, targetId: string): Promise<void> 
   await browser.send("Target.closeTarget", { targetId });
 }
 
-function focusTakesText(): boolean {
-  let element = document.activeElement;
-  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
-  return element?.matches(":read-write") ?? false;
-}
-
-/**
- * A frame the focus has left points at its body again, so only the frame holding the focus can say
- * yes. A frame yet to load a document never answers and holds no field; the page is this slow only
- * while busy, and then the key is left to it.
- */
-function frameTakesText(frame: Frame, main: boolean): Promise<boolean> {
-  const answer = frame.evaluate(focusTakesText).catch(() => main);
-  return Promise.race([answer, sleep(FOCUS_ANSWER_MS, main)]);
-}
-
 /**
  * A wheel turned past the end leaves Chrome a bounce to play, which moves the page at the next click
  * once a script has scrolled it elsewhere. In a frame this would also keep the wheel from the page around it.
@@ -186,6 +170,7 @@ export class HtmlPage {
   private readonly page: BrowserPage;
   private readonly session: CDPSession;
   private geometry: FrameGeometry;
+  private theme: Theme = "light";
   private document = "";
   private kept: { path: string; script: Promise<string | null> } | null = null;
   private readonly screencast: Screencast;
@@ -210,7 +195,6 @@ export class HtmlPage {
     page: BrowserPage,
     url: string,
     geometry: FrameGeometry,
-    theme: Theme,
     events: PageEvents,
     content: Content = { shows: isFile },
   ): Promise<HtmlPage> {
@@ -226,10 +210,16 @@ export class HtmlPage {
     // Once a new window has been opened, Chrome sends frames of the headless window's own size
     // instead of the viewport's, until the viewport is set again.
     await guardNavigation(page, session, content, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
-    await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stepSelectByArrows})()`, worldName: WORLD });
-    await session.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${stopBounce})()`, worldName: WORLD });
+    session.on("Runtime.bindingCalled", ({ name }) => {
+      if (name === THEME_KEY_BINDING) html.setTheme(html.theme === "light" ? "dark" : "light").catch(() => {});
+    });
+    await session.send("Runtime.enable");
+    await session.send("Runtime.addBinding", { name: THEME_KEY_BINDING, executionContextName: WORLD });
+    for (const source of [`(${takeThemeKey})("${THEME_KEY_BINDING}")`, `(${stepSelectByArrows})()`, `(${stopBounce})()`]) {
+      await session.send("Page.addScriptToEvaluateOnNewDocument", { source, worldName: WORLD });
+    }
     await html.setViewport();
-    await html.emulateTheme(theme);
+    await html.emulateTheme();
     const { errorText } = await session.send("Page.navigate", { url });
     if (errorText) throw new Error(errorText);
     await html.screencast.start();
@@ -242,14 +232,9 @@ export class HtmlPage {
   }
 
   async setTheme(theme: Theme): Promise<void> {
-    await this.emulateTheme(theme);
+    this.theme = theme;
+    await this.emulateTheme();
     this.screencast.expectFrame();
-  }
-
-  async takesText(): Promise<boolean> {
-    const main = this.page.mainFrame();
-    const answers = await Promise.all(this.page.frames().map((frame) => frameTakesText(frame, frame === main)));
-    return answers.includes(true);
   }
 
   async mouse(event: MouseEvent): Promise<void> {
@@ -292,8 +277,8 @@ export class HtmlPage {
     await this.page.setViewport({ width: widthCss, height: heightCss, deviceScaleFactor: 0 });
   }
 
-  private async emulateTheme(theme: Theme): Promise<void> {
-    await this.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: theme }]);
+  private async emulateTheme(): Promise<void> {
+    await this.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: this.theme }]);
   }
 
   private async keepScroll(path: string): Promise<string> {

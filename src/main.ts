@@ -4,8 +4,8 @@ import { extname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
 import type { CellSize } from "./geometry.ts";
-import { htmlControls, startHtml, type HtmlApp } from "./html/app.ts";
-import { markdownControls, startMarkdown } from "./html/markdown.ts";
+import { HTML_QUIT_KEYS, startHtml, type HtmlApp } from "./html/app.ts";
+import { MARKDOWN_QUIT_KEYS, startMarkdown } from "./html/markdown.ts";
 import { sanitizeTerminalBlock, Term } from "./term.ts";
 import { watchFile } from "./watch.ts";
 
@@ -62,7 +62,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
     );
   }
 
-  const term = new Term(html ? htmlControls : markdownControls, process.stdin, process.stdout);
+  const term = new Term(html ? HTML_QUIT_KEYS : MARKDOWN_QUIT_KEYS, process.stdin, process.stdout);
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);
@@ -80,10 +80,8 @@ async function runApp(path: string, html: boolean): Promise<void> {
     process.exit(code);
   }
 
-  term.onKey((k) => {
-    if (k.type === "quit") return void shutdown(0);
-    app?.key(k);
-  });
+  term.onQuit(() => void shutdown(0));
+  term.onInput((input) => app?.input(input));
   term.onResizeEvent(() => {
     void (async () => {
       if (shuttingDown) return;

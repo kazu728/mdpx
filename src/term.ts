@@ -11,18 +11,12 @@ const HIDE_CURSOR = `${ESC}[?25l`;
 const SHOW_CURSOR = `${ESC}[?25h`;
 // CSI 2J wipes stored kitty images; only safe before the first transfer. Later frames use CSI 0J.
 const CLEAR_SCREEN = `${ESC}[2J`;
-
-export type Key = { type: "quit" } | { type: "theme" } | { type: "input"; input: Input };
+const MOUSE_ANY_MOTION = 1003;
+const MOUSE_SGR = 1006;
+const MOUSE_SGR_PIXELS = 1016;
+const MOUSE_MODES = [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS];
 
 export type Input = { type: "char"; char: string } | { type: "sequence"; params: string; final: string };
-
-export type Keymap = (input: Input) => Key | null;
-
-/** How a viewer takes input: the DEC private modes it sets while on the alternate screen, and its keymap. */
-export interface Controls {
-  modes: readonly number[];
-  keymap: Keymap;
-}
 
 export interface TermInput {
   setRawMode(on: boolean): unknown;
@@ -110,21 +104,22 @@ export function statusLine(left: string, right: string, cols: number): string {
 }
 
 export class Term {
-  private readonly controls: Controls;
+  private readonly quitKeys: string;
   private readonly stdin: TermInput;
   private readonly stdout: TermOutput;
   private alt = false;
   private buffer = Buffer.alloc(0);
   private readonly decoder = new TextDecoder();
   private resyncTimer: ReturnType<typeof setTimeout> | null = null;
-  private keyHandler: ((k: Key) => void) | null = null;
+  private quitHandler: (() => void) | null = null;
+  private inputHandler: ((input: Input) => void) | null = null;
   private resizeHandler: (() => void) | null = null;
   private reportHandler: ((params: number[]) => void) | null = null;
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
-  constructor(controls: Controls, stdin: TermInput, stdout: TermOutput) {
-    this.controls = controls;
+  constructor(quitKeys: string, stdin: TermInput, stdout: TermOutput) {
+    this.quitKeys = quitKeys;
     this.stdin = stdin;
     this.stdout = stdout;
   }
@@ -148,8 +143,12 @@ export class Term {
     this.stdout.on("resize", () => this.resizeHandler?.());
   }
 
-  onKey(cb: (k: Key) => void): void {
-    this.keyHandler = cb;
+  onQuit(cb: () => void): void {
+    this.quitHandler = cb;
+  }
+
+  onInput(cb: (input: Input) => void): void {
+    this.inputHandler = cb;
   }
 
   onResizeEvent(cb: () => void): void {
@@ -279,18 +278,18 @@ export class Term {
   }
 
   private input(input: Input): void {
-    const key = this.controls.keymap(input);
-    if (key) this.keyHandler?.(key);
+    if (input.type === "char" && this.quitKeys.includes(input.char)) this.quitHandler?.();
+    else this.inputHandler?.(input);
   }
 
   enterAltScreen(): void {
     this.alt = true;
-    this.write(ALT_ENTER + this.controls.modes.map(setMode).join("") + HIDE_CURSOR + CLEAR_SCREEN);
+    this.write(ALT_ENTER + MOUSE_MODES.map(setMode).join("") + HIDE_CURSOR + CLEAR_SCREEN);
   }
 
   // Pausing still matters: keys typed while Chrome closes are left for the shell.
   restore(): void {
-    const modes = this.controls.modes.toReversed().map(resetMode).join("");
+    const modes = MOUSE_MODES.toReversed().map(resetMode).join("");
     if (this.alt) this.write(deleteAll() + SHOW_CURSOR + modes + ALT_EXIT);
     this.stdin.setRawMode(false);
     this.stdin.pause();

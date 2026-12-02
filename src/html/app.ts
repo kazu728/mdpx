@@ -3,29 +3,13 @@ import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import type { Chrome } from "../chrome.ts";
 import { detectFileTransferBytes, type CellSize } from "../geometry.ts";
-import type { Controls, Input, Key, Term } from "../term.ts";
+import type { Input, Term } from "../term.ts";
 import { pageScale, resolveFrameGeometry, sameImage, type FrameGeometry } from "./geometry.ts";
-import { InputQueue, keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
-import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents, type Theme } from "./page.ts";
+import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent } from "./input.ts";
+import { filePath, HtmlPage, launchOptions, type DialogType, type PageEvents } from "./page.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 
-const KEY_CTRL_C = "\x03";
-const THEME_KEY = { type: "char", char: "t" } as const satisfies Input;
-const MOUSE_ANY_MOTION = 1003;
-const MOUSE_SGR = 1006;
-const MOUSE_SGR_PIXELS = 1016;
-
-/**
- * Ctrl-C quits and `t` switches the theme, though `t` is typed while the page takes text.
- * Everything else, mouse reports included, is input for the page.
- */
-export function htmlKeys(input: Input): Key {
-  if (input.type === "char" && input.char === KEY_CTRL_C) return { type: "quit" };
-  if (input.type === "char" && input.char === THEME_KEY.char) return { type: "theme" };
-  return { type: "input", input };
-}
-
-export const htmlControls: Controls = { modes: [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS], keymap: htmlKeys };
+export const HTML_QUIT_KEYS = "\x03";
 
 function dialogNotice(type: DialogType, message: string): string {
   const text = message.replace(/\s+/g, " ").trim();
@@ -34,8 +18,6 @@ function dialogNotice(type: DialogType, message: string): string {
 
 export interface ScreencastPage {
   resize(geometry: FrameGeometry): Promise<void>;
-  setTheme(theme: Theme): Promise<void>;
-  takesText(): Promise<boolean>;
   mouse(event: MouseEvent): Promise<void>;
   key(event: KeyEvent): Promise<void>;
   reload(): Promise<void>;
@@ -51,7 +33,7 @@ export interface HtmlAppDeps {
   cell: CellSize;
   path: string;
   frameBytes: number | null;
-  open(geometry: FrameGeometry, theme: Theme, events: ScreencastEvents): Promise<ScreencastPage>;
+  open(geometry: FrameGeometry, events: ScreencastEvents): Promise<ScreencastPage>;
   isShuttingDown(): boolean;
   fail(error: unknown): Promise<never>;
 }
@@ -63,9 +45,7 @@ export class HtmlApp {
   private readonly gate: FrameGate;
   private readonly page: Promise<ScreencastPage>;
   private ready: ScreencastPage | null = null;
-  private readonly input = new InputQueue();
-  private readonly mouse = new Mouse((event) => this.input.send(() => this.ready?.mouse(event)));
-  private theme: Theme = "light";
+  private readonly mouse = new Mouse((event) => void this.ready?.mouse(event));
   private pageWork: Promise<void> = Promise.resolve();
   private resizePending = false;
   private reloadPending = false;
@@ -81,7 +61,7 @@ export class HtmlApp {
     this.geometry = this.measure(deps.cell);
     this.gate = new FrameGate(this.geometry);
     this.write(this.status());
-    this.page = deps.open(this.geometry, this.theme, {
+    this.page = deps.open(this.geometry, {
       frame: (png) => this.show(png),
       blocked: (url) => this.notify(`blocked ${url}`),
       navigated: (url) => this.navigated(url),
@@ -97,14 +77,12 @@ export class HtmlApp {
     );
   }
 
-  key(k: Key): void {
+  input(input: Input): void {
     const page = this.ready;
     if (!page) return;
-    if (k.type === "theme") return this.input.barrier(() => this.themeKey(page));
-    if (k.type !== "input") return;
-    const mouse = parseMouse(k.input);
+    const mouse = parseMouse(input);
     if (mouse) this.mouse.report(mouse, this.geometry);
-    else for (const event of keyEvents(k.input)) this.input.send(() => page.key(event));
+    else for (const event of keyEvents(input)) void page.key(event);
   }
 
   resize(cell: CellSize): void {
@@ -139,15 +117,6 @@ export class HtmlApp {
         await this.deps.fail(e);
       }
     });
-  }
-
-  private async themeKey(page: ScreencastPage): Promise<void> {
-    if (await page.takesText()) {
-      for (const event of keyEvents(THEME_KEY)) await page.key(event);
-      return;
-    }
-    this.theme = this.theme === "light" ? "dark" : "light";
-    await page.setTheme(this.theme).catch((e) => this.deps.fail(e));
   }
 
   private async show(pngBase64: string): Promise<void> {
@@ -214,7 +183,7 @@ export function screencastApp(path: string, session: HtmlSession, open: HtmlAppD
 }
 
 export function startHtml(path: string, session: HtmlSession): HtmlApp {
-  return screencastApp(path, session, async (geometry, theme, events) =>
-    HtmlPage.open(await launchPage(session, geometry.scale), pathToFileURL(path).href, geometry, theme, events),
+  return screencastApp(path, session, async (geometry, events) =>
+    HtmlPage.open(await launchPage(session, geometry.scale), pathToFileURL(path).href, geometry, events),
   );
 }

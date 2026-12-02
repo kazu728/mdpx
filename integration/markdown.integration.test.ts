@@ -69,7 +69,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
     mdUrl = pathToFileURL(mdPath).href;
     chrome = new Chrome(exe!);
     browserPage = await chrome.launch(launchOptions(SCALE));
-    page = await MarkdownPage.open(browserPage, mdPath, PANE, "light", events);
+    page = await MarkdownPage.open(browserPage, mdPath, PANE, events);
   });
 
   after(async () => {

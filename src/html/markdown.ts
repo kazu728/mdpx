@@ -6,10 +6,8 @@ import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
 import { assetUrl } from "../assets.ts";
 import { renderMarkdown } from "../markdown.ts";
-import type { Controls, Input, Key } from "../term.ts";
 import {
-  htmlControls,
-  htmlKeys,
+  HTML_QUIT_KEYS,
   launchPage,
   screencastApp,
   type HtmlApp,
@@ -29,12 +27,7 @@ const MARK_MS = 1500;
 const MARK_COLOR = "#2f81f7";
 const ARTICLE_MAX_WIDTH_CSS = 980;
 
-function markdownKeys(input: Input): Key {
-  if (input.type === "char" && input.char === "q") return { type: "quit" };
-  return htmlKeys(input);
-}
-
-export const markdownControls: Controls = { modes: htmlControls.modes, keymap: markdownKeys };
+export const MARKDOWN_QUIT_KEYS = `${HTML_QUIT_KEYS}q`;
 
 function contentSecurityPolicy(nonce: string): string {
   return [
@@ -127,7 +120,6 @@ export class MarkdownPage implements ScreencastPage {
     browserPage: BrowserPage,
     mdPath: string,
     geometry: FrameGeometry,
-    theme: Theme,
     events: ScreencastEvents,
   ): Promise<MarkdownPage> {
     await browserPage.exposeFunction(FOLLOWING_BINDING, (on: boolean) => events.following(on));
@@ -135,7 +127,6 @@ export class MarkdownPage implements ScreencastPage {
       browserPage,
       pathToFileURL(mdPath).href,
       geometry,
-      theme,
       { ...events, blocked: (url) => events.blocked(linkName(url, dirname(mdPath))) },
       { shows: (url) => filePath(url) === mdPath, shell: shell() },
     );
@@ -147,10 +138,6 @@ export class MarkdownPage implements ScreencastPage {
 
   resize(geometry: FrameGeometry): Promise<void> {
     return this.page.resize(geometry);
-  }
-
-  takesText(): Promise<boolean> {
-    return this.page.takesText();
   }
 
   mouse(event: MouseEvent): Promise<void> {
@@ -188,7 +175,7 @@ export class MarkdownPage implements ScreencastPage {
 }
 
 export function startMarkdown(mdPath: string, session: HtmlSession): HtmlApp {
-  return screencastApp(mdPath, session, async (geometry, theme, events) =>
-    MarkdownPage.open(await launchPage(session, geometry.scale), mdPath, geometry, theme, events),
+  return screencastApp(mdPath, session, async (geometry, events) =>
+    MarkdownPage.open(await launchPage(session, geometry.scale), mdPath, geometry, events),
   );
 }

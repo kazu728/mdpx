@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, mock, test } from "node:test";
-import { markdownControls } from "./html/markdown.ts";
 import { deleteAll } from "./kitty.ts";
-import { sanitizeTerminalBlock, Term, type Controls, type Input, type Key } from "./term.ts";
+import { sanitizeTerminalBlock, Term, type Input } from "./term.ts";
 import { FakeTerminal } from "./test-terminal.ts";
 
 const ESC = "\x1b";
@@ -12,91 +11,76 @@ describe("Term", () => {
     mock.timers.reset();
   });
 
-  function terminal(controls: Controls = markdownControls) {
+  const QUIT = "quit";
+
+  function terminal() {
     const fake = new FakeTerminal();
-    const term = new Term(controls, fake.stdin, fake.stdout);
+    const term = new Term("\x03q", fake.stdin, fake.stdout);
     term.enableInput();
-    const keys: Key[] = [];
-    term.onKey((k) => keys.push(k));
-    return { term, keys, written: fake.written, input: (bytes: string | Buffer) => fake.type(bytes) };
+    const read: (Input | typeof QUIT)[] = [];
+    term.onQuit(() => read.push(QUIT));
+    term.onInput((input) => read.push(input));
+    return { term, read, written: fake.written, input: (bytes: string | Buffer) => fake.type(bytes) };
   }
 
-  const sequence = (final: string): Key => ({ type: "input", input: { type: "sequence", params: "", final } });
-  const char = (char: string): Key => ({ type: "input", input: { type: "char", char } });
-  const QUIT: Key = { type: "quit" };
-
-  const BINDINGS: [string, Key][] = [
-    ["q", QUIT],
-    ["\x03", QUIT],
-    ["t", { type: "theme" }],
-    [`${ESC}[B`, sequence("B")],
-    [`${ESC}[A`, sequence("A")],
-    [`${ESC}OB`, sequence("B")],
-    [`${ESC}OA`, sequence("A")],
-    ["a", char("a")],
-    [`${ESC}[<0;1;2M`, { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } }],
-    [" ", char(" ")],
-    ["\x04", char("\x04")],
-  ];
+  const char = (char: string): Input => ({ type: "char", char });
+  const sequence = (final: string, params = ""): Input => ({ type: "sequence", params, final });
 
   describe("key input", () => {
-    test("each key acts as soon as it is read", () => {
+    test("the quit keys quit, and every other key and mouse report is input, as soon as it is read", () => {
       const t = terminal();
-      for (const [input, key] of BINDINGS) {
+      for (const [input, read] of [
+        ["q", QUIT],
+        ["\x03", QUIT],
+        ["t", char("t")],
+        [" ", char(" ")],
+        ["\x04", char("\x04")],
+        [`${ESC}[B`, sequence("B")],
+        [`${ESC}OA`, sequence("A")],
+        [`${ESC}[<0;1;2M`, sequence("M", "<0;1;2")],
+      ] as const) {
         t.input(input);
-        assert.deepEqual(t.keys.at(-1), key);
+        assert.deepEqual(t.read.at(-1), read);
       }
-      assert.equal(t.keys.length, BINDINGS.length);
+      assert.equal(t.read.length, 8);
     });
 
     test("keys arriving together in one read are all handled in order", () => {
       const t = terminal();
       t.input(`t ${ESC}[A${ESC}OB`);
-      assert.deepEqual(t.keys, [{ type: "theme" }, char(" "), sequence("A"), sequence("B")]);
+      assert.deepEqual(t.read, [char("t"), char(" "), sequence("A"), sequence("B")]);
     });
 
     test("a sequence split across reads is reassembled", () => {
       const t = terminal();
       for (const chunk of [ESC, "[", "B"]) t.input(chunk);
-      assert.deepEqual(t.keys, [sequence("B")]);
+      assert.deepEqual(t.read, [sequence("B")]);
     });
 
     test("characters are read whole, also when their bytes arrive in separate reads", () => {
-      const inputs: Input[] = [];
-      const t = terminal({
-        modes: [],
-        keymap: (input) => {
-          inputs.push(input);
-          return null;
-        },
-      });
+      const t = terminal();
       for (const byte of Buffer.from(`é${ESC}[Aあ😀`)) t.input(Buffer.of(byte));
-      assert.deepEqual(inputs, [
-        { type: "char", char: "é" },
-        { type: "sequence", params: "", final: "A" },
-        { type: "char", char: "あ" },
-        { type: "char", char: "😀" },
-      ]);
+      assert.deepEqual(t.read, [char("é"), sequence("A"), char("あ"), char("😀")]);
     });
 
     test("a lone ESC does not swallow the next key", () => {
       const t = terminal();
       t.input(`${ESC} `);
-      assert.deepEqual(t.keys, [char(" ")]);
+      assert.deepEqual(t.read, [char(" ")]);
     });
 
     test("Ctrl-C inside a malformed CSI still quits", () => {
       const t = terminal();
       t.input(`${ESC}[3\x03`);
-      assert.deepEqual(t.keys.at(-1), QUIT);
+      assert.deepEqual(t.read.at(-1), QUIT);
     });
 
     test("terminal replies and string payloads never fire keys", () => {
       const t = terminal();
       t.input(`${ESC}_Gi=31;quit-gG${ESC}\\${ESC}]0;gG\x07${ESC}[6;31;14t${ESC}[?62;cq`);
-      assert.deepEqual(t.keys, [QUIT]);
+      assert.deepEqual(t.read, [QUIT]);
       t.input(`${ESC}Pq${ESC}\\${ESC}[6;31;14tq`);
-      assert.deepEqual(t.keys, [QUIT, QUIT]);
+      assert.deepEqual(t.read, [QUIT, QUIT]);
     });
 
     test("an unterminated sequence is dropped once it grows too long or goes quiet", () => {
@@ -105,15 +89,15 @@ describe("Term", () => {
       long.input(`${ESC}_Gstuck`);
       long.input("x".repeat(300));
       long.input("q");
-      assert.deepEqual(long.keys, [QUIT]);
+      assert.deepEqual(long.read, [QUIT]);
 
       const quiet = terminal();
       quiet.input(`${ESC}_Gstuck`);
       quiet.input("q");
-      assert.deepEqual(quiet.keys, []);
+      assert.deepEqual(quiet.read, []);
       mock.timers.tick(200);
       quiet.input("q");
-      assert.deepEqual(quiet.keys, [QUIT]);
+      assert.deepEqual(quiet.read, [QUIT]);
     });
   });
 
