@@ -353,12 +353,11 @@ describe.skipIf(!exe)("html page", () => {
 
   const [UP, DOWN, RIGHT, LEFT] = [`${ESC}[A`, `${ESC}[B`, `${ESC}[C`, `${ESC}[D`] as const;
 
-  test("the arrows step a select clicked into, past options that are disabled or hidden, telling the page once per step and showing it", async () => {
+  // Not clicked into: on Linux a click opens Chrome's own list, which takes the arrows.
+  test("the arrows step a select, past options that are disabled or hidden, telling the page once per step and showing it", async () => {
     await show(fixture("select.html"), PANE);
     const send = await terminal();
-    const { center } = await box("#fruit");
-    send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
-    await until(async () => (await browserPage.evaluate(() => document.activeElement?.id)) === "fruit");
+    await browserPage.focus("#fruit");
     send(DOWN + DOWN + DOWN + UP + LEFT + RIGHT);
     await until(async () => (await data("#fruit", "keys")) === "ArrowDown ArrowDown ArrowDown ArrowUp ArrowLeft ArrowRight ");
     expect(await data("#fruit", "inputs")).toBe("4 5 4 0 4 ");
@@ -370,9 +369,7 @@ describe.skipIf(!exe)("html page", () => {
   test("a select keeps its value when the page takes the arrow", async () => {
     await show(fixture("select.html"), PANE);
     const send = await terminal();
-    const { center } = await box("#kept");
-    send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
-    await until(async () => (await browserPage.evaluate(() => document.activeElement?.id)) === "kept");
+    await browserPage.focus("#kept");
     send(DOWN);
     await until(async () => (await data("#kept", "keys")) === "ArrowDown ");
     expect(await value("#kept", "selectedIndex")).toBe(0);
