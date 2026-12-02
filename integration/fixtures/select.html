@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>select</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  select { display: block; margin: 16px; }
+</style>
+</head>
+<body>
+<select id="fruit">
+  <option value="rgb(255, 255, 255)">apple</option>
+  <option disabled>banana</option>
+  <optgroup label="disabled" disabled><option>cherry</option></optgroup>
+  <option hidden>date</option>
+  <option value="rgb(47, 129, 247)">elder</option>
+  <option value="rgb(26, 127, 55)">fig</option>
+</select>
+<select id="kept"><option>one</option><option>two</option></select>
+<script>
+  for (const select of document.querySelectorAll("select")) {
+    select.addEventListener("input", () => (select.dataset.inputs = (select.dataset.inputs ?? "") + select.selectedIndex + " "));
+    select.addEventListener("change", () => (select.dataset.changes = (select.dataset.changes ?? "") + select.selectedIndex + " "));
+    select.addEventListener("keydown", (e) => (select.dataset.keys = (select.dataset.keys ?? "") + e.key + " "));
+  }
+  const fruit = document.getElementById("fruit");
+  fruit.addEventListener("change", () => (document.body.style.background = fruit.value));
+  document.getElementById("kept").addEventListener("keydown", (e) => e.preventDefault());
+</script>
+</body>
+</html>

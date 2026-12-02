@@ -351,6 +351,34 @@ describe.skipIf(!exe)("html page", () => {
     await until(async () => (await value("#field", "value")) === "héllx! あ😀");
   }, 30000);
 
+  const [UP, DOWN, RIGHT, LEFT] = [`${ESC}[A`, `${ESC}[B`, `${ESC}[C`, `${ESC}[D`] as const;
+
+  test("the arrows step a select clicked into, past options that are disabled or hidden, telling the page once per step and showing it", async () => {
+    await show(fixture("select.html"), PANE);
+    const send = await terminal();
+    const { center } = await box("#fruit");
+    send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
+    await until(async () => (await browserPage.evaluate(() => document.activeElement?.id)) === "fruit");
+    send(DOWN + DOWN + DOWN + UP + LEFT + RIGHT);
+    await until(async () => (await data("#fruit", "keys")) === "ArrowDown ArrowDown ArrowDown ArrowUp ArrowLeft ArrowRight ");
+    expect(await data("#fruit", "inputs")).toBe("4 5 4 0 4 ");
+    expect(await data("#fruit", "changes")).toBe("4 5 4 0 4 ");
+    expect(await value("#fruit", "selectedIndex")).toBe(4);
+    await until(async () => near(await background(seen.frames.at(-1)!), [47, 129, 247]));
+  }, 30000);
+
+  test("a select keeps its value when the page takes the arrow", async () => {
+    await show(fixture("select.html"), PANE);
+    const send = await terminal();
+    const { center } = await box("#kept");
+    send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
+    await until(async () => (await browserPage.evaluate(() => document.activeElement?.id)) === "kept");
+    send(DOWN);
+    await until(async () => (await data("#kept", "keys")) === "ArrowDown ");
+    expect(await value("#kept", "selectedIndex")).toBe(0);
+    expect(await data("#kept", "changes")).toBeUndefined();
+  }, 30000);
+
   const DARK: Rgb = [13, 17, 23];
   const LIGHT: Rgb = [255, 255, 255];
   const dark = () => browserPage.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
