@@ -1,18 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { deleteAll, deleteImage, deletePlacement, place, transmit } from "./kitty.ts";
+import { deleteAll, display } from "./kitty.ts";
 
 const PROTOCOL_CHUNK_LIMIT = 4096;
-
-const TILE = {
-  id: 2053,
-  placementId: 2,
-  sourceXImagePx: 3,
-  sourceYImagePx: 120,
-  sourceWidthImagePx: 3024,
-  sourceHeightImagePx: 620,
-  displayColumns: 216,
-  displayRows: 20,
-};
 
 function commands(escape: string): { keys: Record<string, string>; payload: string }[] {
   return [...escape.matchAll(/\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\/g)].map((m) => ({
@@ -21,49 +10,25 @@ function commands(escape: string): { keys: Record<string, string>; payload: stri
   }));
 }
 
-describe("transmit", () => {
-  test("splits a PNG into chunks the terminal reassembles into one image", () => {
+describe("display", () => {
+  test("splits a PNG into chunks the terminal reassembles into one image, shown without moving the cursor", () => {
     const png = "A".repeat(PROTOCOL_CHUNK_LIMIT * 2) + "B".repeat(10);
-    const chunks = commands(transmit(7, png));
+    const chunks = commands(display(7, 3, png));
     expect(chunks.map((c) => c.payload).join("")).toBe(png);
     expect(chunks.every((c) => c.payload.length <= PROTOCOL_CHUNK_LIMIT)).toBe(true);
     expect(chunks.map((c) => c.keys)).toStrictEqual([
-      { a: "t", f: "100", t: "d", i: "7", q: "1", m: "1" },
+      { a: "T", f: "100", t: "d", i: "7", p: "3", C: "1", q: "2", m: "1" },
       { m: "1" },
       { m: "0" },
     ]);
 
-    const [single] = commands(transmit(7, "Zm9v"));
-    expect(single!.keys).toMatchObject({ a: "t", i: "7", m: "0" });
+    const [single] = commands(display(7, 3, "Zm9v"));
+    expect(single!.keys).toMatchObject({ a: "T", i: "7", m: "0" });
   });
 });
 
-describe("place", () => {
-  test("crops the source rect and scales it onto the display cells", () => {
-    expect(commands(place(TILE))[0]!.keys).toStrictEqual({
-      a: "p",
-      i: "2053",
-      p: "2",
-      x: "3",
-      y: "120",
-      w: "3024",
-      h: "620",
-      c: "216",
-      r: "20",
-      q: "1",
-    });
-  });
-});
-
-describe("delete", () => {
-  test("a placement delete removes one placement but keeps the image data; image and full deletes free it", () => {
-    expect(commands(deletePlacement(2053, 2))[0]!.keys).toStrictEqual({
-      a: "d",
-      d: "i",
-      i: "2053",
-      p: "2",
-    });
-    expect(commands(deleteImage(2053))[0]!.keys).toStrictEqual({ a: "d", d: "I", i: "2053" });
+describe("deleteAll", () => {
+  test("frees every image", () => {
     expect(commands(deleteAll())[0]!.keys).toStrictEqual({ a: "d", d: "A" });
   });
 });

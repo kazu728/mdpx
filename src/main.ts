@@ -2,16 +2,13 @@
 import { realpathSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Chrome, resolveExecutable } from "./chrome.ts";
-import { resolveGeometry, type CellSize } from "./geometry.ts";
-import { htmlControls, startHtml } from "./html/app.ts";
-import { markdownScreencastControls, startMarkdownScreencast } from "./html/markdown.ts";
-import { Page, resolveAssets } from "./page.ts";
-import { Pipeline } from "./pipeline.ts";
-import { Scheduler } from "./scheduler.ts";
-import { markdownControls, sanitizeTerminalBlock, Term, type Key } from "./term.ts";
+import type { CellSize } from "./geometry.ts";
+import { htmlControls, startHtml, type HtmlApp } from "./html/app.ts";
+import { markdownControls, startMarkdown } from "./html/markdown.ts";
+import { sanitizeTerminalBlock, Term } from "./term.ts";
 import { watchFile } from "./watch.ts";
 
 const CELL_QUERY_MS = 200;
@@ -20,7 +17,6 @@ const CHROME_CLOSE_TIMEOUT_MS = 1500;
 const UNSUPPORTED_TERMINAL = "run this in a terminal that supports the kitty graphics protocol";
 const USAGE = "usage: mdpx <file.md | file.html | file.htm | file.svg>";
 const HTML_EXTENSIONS = new Set([".html", ".htm", ".svg"]);
-const MARKDOWN_SCREENCAST = process.env.MDPX_SCREENCAST === "1";
 
 function warn(msg: string): void {
   process.stderr.write(sanitizeTerminalBlock(`mdpx: ${msg}\n`));
@@ -59,50 +55,6 @@ interface Session {
   shutdown(code: number, message?: string): Promise<never>;
 }
 
-interface App {
-  key?(k: Key): void;
-  resize(cell: CellSize): void;
-  fileChanged(): void;
-}
-
-async function startMarkdown(mdPath: string, session: Session): Promise<App> {
-  const { term, cell, chrome } = session;
-  const mdDir = dirname(mdPath);
-  const assets = resolveAssets();
-  const dir = await session.tempDir();
-  const page = chrome
-    .launch()
-    .then((browserPage) =>
-      Page.open(browserPage, {
-        mdDir,
-        assets,
-        dir,
-        onReflow: () => pipeline.dispatch({ type: "fileChanged" }),
-      }),
-    )
-    .catch((e) => session.shutdown(1, `cannot launch Chrome (${chrome.executablePath}): ${errorText(e)}`));
-
-  const pipeline = new Pipeline({
-    page,
-    scheduler: new Scheduler(resolveGeometry(term.size(), cell)),
-    term,
-    mdPath,
-    theme: "light",
-    isShuttingDown: session.isShuttingDown,
-    onFatal: (e) => session.shutdown(1, `Chrome failed: ${errorMessage(e)}`),
-  });
-
-  pipeline.dispatch({ type: "fileChanged" });
-  return {
-    key: (k) => {
-      if (k.type === "theme") pipeline.toggleTheme();
-      else if (k.type === "scroll") pipeline.dispatch({ type: "key", delta: k.delta });
-    },
-    resize: (c) => pipeline.dispatch({ type: "resize", geometry: resolveGeometry(term.size(), c) }),
-    fileChanged: () => pipeline.dispatch({ type: "fileChanged" }),
-  };
-}
-
 async function runApp(path: string, html: boolean): Promise<void> {
   if (!process.stdout.isTTY || !process.stdin.isTTY) fail(UNSUPPORTED_TERMINAL);
 
@@ -113,12 +65,12 @@ async function runApp(path: string, html: boolean): Promise<void> {
     );
   }
 
-  const term = new Term(html ? htmlControls : MARKDOWN_SCREENCAST ? markdownScreencastControls : markdownControls);
+  const term = new Term(html ? htmlControls : markdownControls);
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);
   let dir: string | null = null;
-  let app: App | null = null;
+  let app: HtmlApp | null = null;
   let shuttingDown = false;
 
   async function shutdown(code: number, message?: string): Promise<never> {
@@ -135,7 +87,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
 
   term.onKey((k) => {
     if (k.type === "quit") return void shutdown(0);
-    app?.key?.(k);
+    app?.key(k);
   });
   term.onResizeEvent(() => {
     void (async () => {
@@ -167,9 +119,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
       return shutdown(1, `cannot watch the directory: ${errorMessage(e)}`);
     }
     term.enterAltScreen();
-    if (html) app = startHtml(path, session);
-    else if (MARKDOWN_SCREENCAST) app = await startMarkdownScreencast(path, session);
-    else app = await startMarkdown(path, session);
+    app = html ? startHtml(path, session) : await startMarkdown(path, session);
   } catch (e) {
     return shutdown(1, errorText(e));
   }

@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ScreenSize } from "../geometry.ts";
 import { deleteAll } from "../kitty.ts";
-import type { ScrollDelta } from "../scheduler.ts";
-import { Term, type Controls, type Key } from "../term.ts";
+import { Term, type Controls, type Key, type ScrollDelta } from "../term.ts";
 import type { Theme } from "../theme.ts";
 import { HtmlApp, htmlControls, type ScreencastEvents, type ScreencastPage } from "./app.ts";
 import { resolveFrameGeometry, type FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
-import { markdownScreencastControls } from "./markdown.ts";
+import { markdownControls } from "./markdown.ts";
 import { fakePng } from "./test-png.ts";
 
 const ESC = "\x1b";
@@ -49,29 +48,6 @@ describe("htmlControls", () => {
     written.length = 0;
     term.restore();
     expect(written.join("")).toBe(`${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
-  });
-});
-
-describe("markdownScreencastControls", () => {
-  test("q and Ctrl-C quit, t is the theme key, and Space, Ctrl-D, Ctrl-U, g and G scroll; other keys and mouse reports are input for the page", () => {
-    const term = new Term(markdownScreencastControls);
-    const keys: Key[] = [];
-    term.onKey((k) => keys.push(k));
-    (term as unknown as { feed(b: Buffer): void }).feed(Buffer.from(`q\x03t \x04\x15gGa${ESC}[B${ESC}[<0;1;2M`));
-    expect(keys).toEqual([
-      { type: "quit" },
-      { type: "quit" },
-      { type: "theme" },
-      { type: "scroll", delta: { kind: "halfpage", dir: 1 } },
-      { type: "scroll", delta: { kind: "halfpage", dir: 1 } },
-      { type: "scroll", delta: { kind: "halfpage", dir: -1 } },
-      { type: "scroll", delta: { kind: "top" } },
-      { type: "scroll", delta: { kind: "bottom" } },
-      { type: "input", input: { type: "char", char: "a" } },
-      { type: "input", input: { type: "sequence", params: "", final: "B" } },
-      { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } },
-    ]);
-    expect(markdownScreencastControls.modes).toEqual(htmlControls.modes);
   });
 });
 
@@ -322,7 +298,7 @@ describe("HtmlApp", () => {
   });
 
   test("a scroll key reaches the page once the input before it has landed, and the input after it waits", async () => {
-    const t = setup({ controls: markdownScreencastControls });
+    const t = setup({ controls: markdownControls });
     t.opened.resolve(t.page);
     await t.settle();
     const landed = new Deferred<void>();

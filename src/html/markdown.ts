@@ -1,14 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
-import { ARTICLE_MAX_WIDTH_CSS } from "../geometry.ts";
-import { documentBaseUrl, imageVersions, renderDocument } from "../markdown.ts";
-import { contentSecurityPolicy, resolveAssets, type Assets } from "../page.ts";
-import type { ScrollDelta } from "../scheduler.ts";
-import type { Controls, Input, Key } from "../term.ts";
+import { documentBaseUrl, renderDocument, type Block } from "../markdown.ts";
+import type { Controls, Input, Key, ScrollDelta } from "../term.ts";
 import { PAGE_BACKGROUND, type Theme } from "../theme.ts";
 import {
   htmlControls,
@@ -24,11 +22,14 @@ import type { FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 import { HtmlPage } from "./page.ts";
 
+const require = createRequire(import.meta.url);
+
 const READY_TIMEOUT_MS = 15000;
 const READY_POLL_MS = 20;
 const FOLLOWING_BINDING = "__mdpxFollowing";
 const MARK_MS = 1500;
 const MARK_COLOR = "#2f81f7";
+const ARTICLE_MAX_WIDTH_CSS = 980;
 
 const SCROLL_KEYS: Record<string, ScrollDelta> = {
   " ": { kind: "halfpage", dir: 1 },
@@ -38,7 +39,7 @@ const SCROLL_KEYS: Record<string, ScrollDelta> = {
   G: { kind: "bottom" },
 };
 
-function markdownScreencastKeys(input: Input): Key {
+function markdownKeys(input: Input): Key {
   if (input.type === "char") {
     if (input.char === "q") return { type: "quit" };
     const delta = SCROLL_KEYS[input.char];
@@ -47,18 +48,12 @@ function markdownScreencastKeys(input: Input): Key {
   return htmlKeys(input);
 }
 
-export const markdownScreencastControls: Controls = { modes: htmlControls.modes, keymap: markdownScreencastKeys };
-
-interface Block {
-  key: string;
-  html: string;
-  images: string;
-}
+export const markdownControls: Controls = { modes: htmlControls.modes, keymap: markdownKeys };
 
 declare global {
   interface Window {
     __mdpxDocument?: {
-      sync(blocks: Block[], theme: Theme, mark: boolean): Promise<boolean>;
+      sync(blocks: readonly Block[], theme: Theme, mark: boolean): Promise<boolean>;
       scroll(delta: ScrollDelta): boolean;
     };
   }
@@ -256,6 +251,35 @@ const RUNTIME = String.raw`
 })
 `;
 
+interface Assets {
+  githubMarkdownCss: Record<Theme, string>;
+  katexCss: string;
+  mermaidJs: string;
+}
+
+function resolveAssets(): Assets {
+  return {
+    githubMarkdownCss: {
+      light: require.resolve("github-markdown-css/github-markdown-light.css"),
+      dark: require.resolve("github-markdown-css/github-markdown-dark.css"),
+    },
+    katexCss: require.resolve("katex/dist/katex.min.css"),
+    mermaidJs: require.resolve("mermaid/dist/mermaid.min.js"),
+  };
+}
+
+function contentSecurityPolicy(nonce: string): string {
+  return [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}'`,
+    "style-src 'unsafe-inline' file:",
+    "img-src file: data: https: http:",
+    "font-src file:",
+    "connect-src 'none'",
+    "base-uri file:",
+  ].join("; ");
+}
+
 function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
   const href = (p: string) => pathToFileURL(p).href;
   const config = {
@@ -298,13 +322,6 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
 /** The page that shows the Markdown in `mdDir`, written to `shellPath`. */
 export async function writeShell(shellPath: string, mdDir: string): Promise<void> {
   await writeFile(shellPath, shellHtml(mdDir, resolveAssets(), randomUUID()));
-}
-
-/** Code is rendered for one theme, so the theme stays out of the key and a switch replaces only the blocks it changes. */
-async function toBlock(html: string, mdDir: string): Promise<Block> {
-  const images = await imageVersions(html, mdDir);
-  const key = createHash("sha1").update(`${html}\0${images}`).digest("base64url").slice(0, 22);
-  return { key, html, images };
 }
 
 async function untilReady(page: BrowserPage): Promise<void> {
@@ -384,11 +401,9 @@ export class MarkdownPage implements ScreencastPage {
   /** A file that cannot be read, as while an editor replaces it, or a page moved to another document, is left as it is. */
   private async sync(mark: boolean): Promise<void> {
     const { mdPath, theme } = this;
-    const mdDir = dirname(mdPath);
-    let blocks: Block[];
+    let blocks: readonly Block[];
     try {
-      const doc = await renderDocument(await readFile(mdPath, "utf8"), { theme, mdDir });
-      blocks = await Promise.all(doc.blocks.map(({ html }) => toBlock(html, mdDir)));
+      blocks = (await renderDocument(await readFile(mdPath, "utf8"), { theme, mdDir: dirname(mdPath) })).blocks;
     } catch {
       return;
     }
@@ -406,7 +421,7 @@ export class MarkdownPage implements ScreencastPage {
   }
 }
 
-export async function startMarkdownScreencast(
+export async function startMarkdown(
   mdPath: string,
   session: HtmlSession & { tempDir(): Promise<string> },
 ): Promise<HtmlApp> {

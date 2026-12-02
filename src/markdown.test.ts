@@ -32,10 +32,11 @@ describe("renderDocument", () => {
     expect((await keys("# T\n\nfirst\n\n\n\nsecond\n"))[2]).toBe(a[2]);
   });
 
-  test("the theme is part of every key", async () => {
+  test("a theme switch changes the keys only of blocks rendered for one theme", async () => {
     const light = await keys("plain\n\n```ts\nlet x = 1;\n```\n");
     const dark = await keys("plain\n\n```ts\nlet x = 1;\n```\n", "dark");
-    expect(dark.every((k, i) => k !== light[i])).toBe(true);
+    expect(dark[0]).toBe(light[0]!);
+    expect(dark[1]).not.toBe(light[1]!);
     const code = (await render("```ts\nlet x = 1;\n```\n", "dark")).blocks[0]!.html;
     expect(code).toContain('class="shiki github-dark');
     expect(code.slice(0, code.indexOf(">"))).not.toContain("background-color");

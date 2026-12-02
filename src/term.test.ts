@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { markdownControls } from "./html/markdown.ts";
 import { deleteAll } from "./kitty.ts";
 import { sanitizeTerminalBlock, Term, type Input, type Key } from "./term.ts";
 
@@ -23,14 +24,14 @@ describe("Term", () => {
   });
 
   function terminal(): { term: Term; keys: Key[]; input(s: string): void } {
-    const term = new Term();
+    const term = new Term(markdownControls);
     const keys: Key[] = [];
     term.onKey((k) => keys.push(k));
     const feed = (term as unknown as { feed(b: Buffer): void }).feed.bind(term);
     return { term, keys, input: (s) => feed(Buffer.from(s, "latin1")) };
   }
 
-  const lines = (n: number): Key => ({ type: "scroll", delta: { kind: "lines", n } });
+  const sequence = (final: string): Key => ({ type: "input", input: { type: "sequence", params: "", final } });
   const halfpage = (dir: 1 | -1): Key => ({ type: "scroll", delta: { kind: "halfpage", dir } });
   const QUIT: Key = { type: "quit" };
 
@@ -38,10 +39,12 @@ describe("Term", () => {
     ["q", QUIT],
     ["\x03", QUIT],
     ["t", { type: "theme" }],
-    [`${ESC}[B`, lines(1)],
-    [`${ESC}[A`, lines(-1)],
-    [`${ESC}OB`, lines(1)],
-    [`${ESC}OA`, lines(-1)],
+    [`${ESC}[B`, sequence("B")],
+    [`${ESC}[A`, sequence("A")],
+    [`${ESC}OB`, sequence("B")],
+    [`${ESC}OA`, sequence("A")],
+    ["a", { type: "input", input: { type: "char", char: "a" } }],
+    [`${ESC}[<0;1;2M`, { type: "input", input: { type: "sequence", params: "<0;1;2", final: "M" } }],
     [" ", halfpage(1)],
     ["\x04", halfpage(1)],
     ["\x15", halfpage(-1)],
@@ -62,13 +65,13 @@ describe("Term", () => {
     test("keys arriving together in one read are all handled in order", () => {
       const t = terminal();
       t.input(`t ${ESC}[A${ESC}OB`);
-      expect(t.keys).toEqual([{ type: "theme" }, halfpage(1), lines(-1), lines(1)]);
+      expect(t.keys).toEqual([{ type: "theme" }, halfpage(1), sequence("A"), sequence("B")]);
     });
 
     test("a sequence split across reads is reassembled", () => {
       const t = terminal();
       for (const chunk of [ESC, "[", "B"]) t.input(chunk);
-      expect(t.keys).toEqual([lines(1)]);
+      expect(t.keys).toEqual([sequence("B")]);
     });
 
     test("characters are read whole, also when their bytes arrive in separate reads", () => {
@@ -159,15 +162,15 @@ describe("Term", () => {
   });
 
   describe("alternate screen", () => {
-    test("enters with alternate scroll and a full clear, and restore undoes it", () => {
-      const term = new Term();
+    test("enters with mouse reports in pixels and a full clear, and restore undoes it", () => {
+      const term = new Term(markdownControls);
       term.restore();
       expect(written).toEqual([]);
       term.enterAltScreen();
-      expect(written.join("")).toBe(`${ESC}[?1049h${ESC}[?1007h${ESC}[?25l${ESC}[2J`);
+      expect(written.join("")).toBe(`${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[?1016h${ESC}[?25l${ESC}[2J`);
       written.length = 0;
       term.restore();
-      expect(written.join("")).toBe(`${deleteAll()}${ESC}[?25h${ESC}[?1007l${ESC}[?1049l`);
+      expect(written.join("")).toBe(`${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
     });
   });
 

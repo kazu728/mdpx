@@ -20,9 +20,12 @@ const markdownItKatex: (md: MarkdownIt, options: { katex: typeof katex; strict: 
   "@vscode/markdown-it-katex",
 ).default;
 
+/** Code is rendered for one theme, so the theme stays out of the key and a switch changes the keys only of blocks it changes. */
 export interface Block {
   readonly key: string;
   readonly html: string;
+  /** The versions of the local files its images show. */
+  readonly images: string;
 }
 
 export interface Doc {
@@ -154,7 +157,7 @@ export function documentBaseUrl(mdDir: string): URL {
   return url;
 }
 
-export async function imageVersions(html: string, mdDir: string): Promise<string> {
+async function imageVersions(html: string, mdDir: string): Promise<string> {
   const versions = await Promise.all(
     imageSources(html).map(async (src) => {
       // Resolved the way the page resolves it; a URL the browser cannot parse shows no image.
@@ -194,12 +197,9 @@ export async function renderDocument(
   const blocks = await Promise.all(
     groupOpenHtml(topLevelRanges(tokens)).map(async (range): Promise<Block> => {
       const html = escapeMetaTags(md.renderer.render(range, md.options));
-      const versions = await imageVersions(html, options.mdDir);
-      const key = createHash("sha1")
-        .update(`${options.theme}\0${html}\0${versions}`)
-        .digest("base64url")
-        .slice(0, 22);
-      return { key, html };
+      const images = await imageVersions(html, options.mdDir);
+      const key = createHash("sha1").update(`${html}\0${images}`).digest("base64url").slice(0, 22);
+      return { key, html, images };
     }),
   );
   return { theme: options.theme, blocks };
