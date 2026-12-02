@@ -130,6 +130,38 @@ describe.skipIf(!exe)("markdown page", () => {
     expect(await scrolled()).toBeGreaterThan(scrolledBefore);
   }, 30000);
 
+  const marked = () =>
+    browserPage.evaluate(() =>
+      Array.from(document.querySelectorAll(".mdpx-block"), (w) => getComputedStyle(w, "::before").backgroundColor !== "rgba(0, 0, 0, 0)"),
+    );
+
+  test("a save marks the blocks it changed for a moment, in the margin left of them", async () => {
+    await show("first\n\nsecond\n\nthird");
+    expect(await marked()).toEqual([false, false, false]);
+    await save("first\n\nsecond, edited\n\nthird\n\nadded");
+    expect(await marked()).toEqual([false, true, false, true]);
+    const bar = await browserPage.evaluate(() => {
+      const [article, block] = [document.querySelector("article")!, document.querySelectorAll(".mdpx-block")[1]!];
+      const style = getComputedStyle(block, "::before");
+      return {
+        left: block.getBoundingClientRect().left + parseFloat(style.left) - article.getBoundingClientRect().left,
+        height: parseFloat(style.height),
+        blockHeight: block.getBoundingClientRect().height,
+      };
+    });
+    expect(bar.left).toBeGreaterThanOrEqual(0);
+    expect(bar.left).toBeLessThan(32);
+    expect(bar.height).toBe(bar.blockHeight);
+    await until(async () => (await marked()).every((m) => !m), 3000);
+  }, 30000);
+
+  test("t and the first showing of the file mark nothing", async () => {
+    await show("text\n\n```ts\nconst x = 1;\n```");
+    expect(await marked()).toEqual([false, false]);
+    await page.setTheme("dark");
+    expect(await marked()).toEqual([false, false]);
+  }, 30000);
+
   const atEnd = () =>
     browserPage.evaluate(() => scrollY >= document.scrollingElement!.scrollHeight - document.documentElement.clientHeight - 1);
   const followed = (on: boolean) => until(() => follows.at(-1) === on);

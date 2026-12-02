@@ -27,6 +27,8 @@ import { HtmlPage } from "./page.ts";
 const READY_TIMEOUT_MS = 15000;
 const READY_POLL_MS = 20;
 const FOLLOWING_BINDING = "__mdpxFollowing";
+const MARK_MS = 1500;
+const MARK_COLOR = "#2f81f7";
 
 const SCROLL_KEYS: Record<string, ScrollDelta> = {
   " ": { kind: "halfpage", dir: 1 },
@@ -55,7 +57,10 @@ interface Block {
 
 declare global {
   interface Window {
-    __mdpxDocument?: { sync(blocks: Block[], theme: Theme): Promise<boolean>; scroll(delta: ScrollDelta): boolean };
+    __mdpxDocument?: {
+      sync(blocks: Block[], theme: Theme, mark: boolean): Promise<boolean>;
+      scroll(delta: ScrollDelta): boolean;
+    };
   }
 }
 
@@ -199,13 +204,17 @@ const RUNTIME = String.raw`
     }
     return pairs;
   }
+  function markChanged(w) {
+    w.classList.add("mdpx-changed");
+    setTimeout(() => w.classList.remove("mdpx-changed"), config.markMs);
+  }
   function alike(from, to, selector) {
     const a = from.querySelectorAll(selector);
     const b = to.querySelectorAll(selector);
     return a.length === b.length ? Array.from(a, (x, i) => [x, b[i]]) : [];
   }
   window.__mdpxDocument = {
-    async sync(blocks, theme) {
+    async sync(blocks, theme, mark) {
       await applyTheme(theme);
       const old = Array.from(article.children);
       const pool = new Map();
@@ -229,6 +238,7 @@ const RUNTIME = String.raw`
         else { article.insertBefore(w, cursor); changed = true; }
       }
       for (const [element, left] of sideways) element.scrollLeft = left;
+      if (mark && old.length) for (const w of ordered) if (!kept.has(w)) markChanged(w);
       keepEnd();
       drawing = drawing.then(() => drawDiagrams(theme)).catch(() => {});
       return changed;
@@ -248,7 +258,13 @@ const RUNTIME = String.raw`
 
 function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
   const href = (p: string) => pathToFileURL(p).href;
-  const config = { mermaidJs: href(assets.mermaidJs), nonce, background: PAGE_BACKGROUND, followingBinding: FOLLOWING_BINDING };
+  const config = {
+    mermaidJs: href(assets.mermaidJs),
+    nonce,
+    background: PAGE_BACKGROUND,
+    followingBinding: FOLLOWING_BINDING,
+    markMs: MARK_MS,
+  };
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -266,6 +282,8 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
   .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
   .markdown-body > .mdpx-block:first-child > :first-child { margin-top: 0 !important; }
   .markdown-body > .mdpx-block:last-child > :last-child { margin-bottom: 0 !important; }
+  .markdown-body > .mdpx-block { position: relative; }
+  .markdown-body > .mdpx-changed::before { content: ""; position: absolute; left: -20px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: ${MARK_COLOR}; }
   .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; padding: 6px 0; }
 </style>
 </head>
@@ -348,19 +366,23 @@ export class MarkdownPage implements ScreencastPage {
 
   async setTheme(theme: Theme): Promise<void> {
     this.theme = theme;
-    await this.reload();
+    await this.queueSync(false);
     await this.page.setTheme(theme);
   }
 
-  /** Renders the file again and replaces the blocks that changed, one sync at a time. */
   reload(): Promise<void> {
-    const turn = this.syncing.then(() => this.sync());
+    return this.queueSync(true);
+  }
+
+  /** Renders the file again and replaces the blocks that changed, one sync at a time. A theme changes blocks the file did not, so they are not marked. */
+  private queueSync(mark: boolean): Promise<void> {
+    const turn = this.syncing.then(() => this.sync(mark));
     this.syncing = turn.catch(() => {});
     return turn;
   }
 
   /** A file that cannot be read, as while an editor replaces it, or a page moved to another document, is left as it is. */
-  private async sync(): Promise<void> {
+  private async sync(mark: boolean): Promise<void> {
     const { mdPath, theme } = this;
     const mdDir = dirname(mdPath);
     let blocks: Block[];
@@ -370,7 +392,7 @@ export class MarkdownPage implements ScreencastPage {
     } catch {
       return;
     }
-    const changed = await this.inShell(() => this.browserPage.evaluate((b, t) => window.__mdpxDocument?.sync(b, t), blocks, theme));
+    const changed = await this.inShell(() => this.browserPage.evaluate((b, t, m) => window.__mdpxDocument?.sync(b, t, m), blocks, theme, mark));
     if (changed) this.page.expectFrame();
   }
 
