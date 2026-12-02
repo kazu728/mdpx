@@ -10,7 +10,7 @@ time you save.
 
 - A terminal that speaks the kitty graphics protocol (kitty, Ghostty, WezTerm)
 - Google Chrome or Chromium — set `PUPPETEER_EXECUTABLE_PATH` if it lives outside the default location
-- Node.js >= 24
+- Node.js >= 26
 
 ## Install
 
@@ -46,23 +46,22 @@ mdpx <file.svg>
 
 | Key | Action |
 | --- | --- |
-| `t` | toggle theme (`prefers-color-scheme`); typed into the page instead while a text field has focus |
+| `t` | toggle theme (`prefers-color-scheme`); typed into the page instead while a text field or a frame of another site has focus |
 | `Ctrl-C` | quit |
 
 An HTML page (`.html`, `.htm`) or an SVG opens in Chrome as it is and fills the pane,
 redrawn whenever Chrome repaints it. Saving the file reloads the page where it was scrolled.
 Clicks, drags, the wheel and typing go to the page; the keys it gets are text, Enter, Tab,
-Backspace, the arrows and Page Up / Page Down. Navigation away from local files is blocked,
-and the blocked URL is shown in the status line.
+Backspace, the arrows, Page Up / Page Down and Ctrl with a letter. Navigation away from local
+files is blocked, and the blocked URL is shown in the status line.
 
 ## Architecture
 
-Markdown is compiled to HTML one top-level block at a time, and each block is keyed by a
-hash of its HTML and of the versions of the local images it shows. One headless Chrome page
-stays open for the whole session. A save replaces only the blocks whose keys changed, so a
-`<details>` you opened and a table you scrolled stay as they were. Chrome sends the page as
-a frame whenever it paints, and the terminal draws the frame; the wheel, clicks and keys go
-back to the page. HTML and SVG files are shown the same way, without the rendering.
+Markdown is compiled to HTML, and one headless Chrome page stays open on it for the whole
+session. A save replaces only the top-level blocks whose HTML changed, or whose local images
+did, so a `<details>` you opened and a table you scrolled stay as they were. Chrome sends the
+page as a frame whenever it paints, and the terminal draws the frame; the wheel, clicks and
+keys go back to the page. HTML and SVG files are shown the same way, without the rendering.
 
 ```mermaid
 sequenceDiagram
@@ -72,8 +71,8 @@ sequenceDiagram
     participant T as terminal
 
     U->>P: save file.md
-    P->>P: render blocks, hash each one
-    P->>C: replace the blocks whose keys changed
+    P->>P: render HTML
+    P->>C: replace the blocks that changed
     C-->>P: frame of the painted page
     P->>T: draw the frame
     U->>T: wheel, click or key

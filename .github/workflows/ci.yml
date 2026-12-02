@@ -10,16 +10,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: oven-sh/setup-bun@v2.2.0
       - uses: actions/setup-node@v7.1.0
         with:
-          node-version: "24"
-      - run: bun install --frozen-lockfile
-      - run: bun run test
-      - run: bun run typecheck
-      - run: bun run test:integration
+          node-version: "26"
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
       - run: npm run build
-      - name: Smoke-test the built CLI on Node
+      - run: npm run test:integration
+      - name: Install the packed CLI on its own
         run: |
-          node dist/main.js 2>&1 | grep -q "usage: mdpx"
-      - run: npm run test:node
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          npm install "$RUNNER_TEMP"/mdpx-cli-*.tgz
+          [ "$(ls node_modules)" = "mdpx-cli" ]
+          node_modules/.bin/mdpx 2>&1 | grep -q "usage: mdpx"
+          echo "MDPX_ENTRY=$PWD/node_modules/mdpx-cli/dist/main.js" >> "$GITHUB_ENV"
+      - run: npm run test:end-to-end

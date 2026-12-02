@@ -2,14 +2,15 @@
   "compilerOptions": {
     "module": "ESNext",
     "target": "ESNext",
-    "types": ["bun"],
+    "types": ["node"],
     "moduleResolution": "bundler",
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
     "noEmit": true
   },
-  "include": ["src", "integration"]
+  "include": ["src", "test"]
 }

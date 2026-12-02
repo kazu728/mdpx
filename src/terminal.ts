@@ -1,6 +1,5 @@
 import stringWidth from "string-width";
-import { deleteAll } from "./kitty.ts";
-import type { CellSize, ScreenSize } from "./geometry.ts";
+import type { CellSize, FrameGeometry, ScreenSize } from "./geometry.ts";
 
 const ESC = "\x1b";
 const ALT_ENTER = `${ESC}[?1049h`;
@@ -9,25 +8,38 @@ const setMode = (mode: number) => `${ESC}[?${mode}h`;
 const resetMode = (mode: number) => `${ESC}[?${mode}l`;
 const HIDE_CURSOR = `${ESC}[?25l`;
 const SHOW_CURSOR = `${ESC}[?25h`;
-// CSI 2J wipes stored kitty images; only safe before the first transfer. Later frames use CSI 0J.
+const HOME = `${ESC}[H`;
+// Unlike CSI J, CSI 2J also deletes the kitty images.
 const CLEAR_SCREEN = `${ESC}[2J`;
-
-export type ScrollDelta = { kind: "halfpage"; dir: 1 | -1 } | { kind: "top" } | { kind: "bottom" };
-
-export type Key =
-  | { type: "quit" }
-  | { type: "theme" }
-  | { type: "scroll"; delta: ScrollDelta }
-  | { type: "input"; input: Input };
+const ERASE_BELOW = `${ESC}[J`;
+const cursorTo = (row: number, col: number) => `${ESC}[${row};${col}H`;
+const SYNC_START = `${ESC}[?2026h`;
+const SYNC_END = `${ESC}[?2026l`;
+const APC_START = `${ESC}_G`;
+const APC_END = `${ESC}\\`;
+const MAX_PAYLOAD_CHUNK_SIZE = 4096;
+const IMAGE_ID = 1;
+const PLACEMENT_ID = 1;
+const DELETE_IMAGES = `${APC_START}a=d,d=A${APC_END}`;
+const MOUSE_ANY_MOTION = 1003;
+const MOUSE_SGR = 1006;
+const MOUSE_SGR_PIXELS = 1016;
+const MOUSE_MODES = [MOUSE_ANY_MOTION, MOUSE_SGR, MOUSE_SGR_PIXELS];
 
 export type Input = { type: "char"; char: string } | { type: "sequence"; params: string; final: string };
 
-export type Keymap = (input: Input) => Key | null;
+export interface TerminalInput {
+  setRawMode(on: boolean): unknown;
+  resume(): unknown;
+  pause(): unknown;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+}
 
-/** How a viewer takes input: the DEC private modes it sets while on the alternate screen, and its keymap. */
-export interface Controls {
-  modes: readonly number[];
-  keymap: Keymap;
+export interface TerminalOutput {
+  readonly columns: number;
+  readonly rows: number;
+  write(data: string, written?: () => void): unknown;
+  on(event: "resize", listener: () => void): unknown;
 }
 
 const MAX_CELL_PX = 1000;
@@ -91,50 +103,77 @@ function truncateToDisplayWidth(
   return { text: truncatedText, displayWidth };
 }
 
-export function statusLine(left: string, right: string, cols: number): string {
-  const { text, displayWidth: leftW } = truncateToDisplayWidth(left.replace(/[\x00-\x1f\x7f]/g, "?"), cols);
-  const rightW = stringWidth(right);
-  const line =
-    leftW + 1 + rightW <= cols
-      ? text + " ".repeat(cols - leftW - rightW) + right
-      : text + " ".repeat(cols - leftW);
-  return `${ESC}[7m${line}${ESC}[0m`;
+/** Replaces the one image shown, at the top left, without moving the cursor. Nothing reads the replies, so q=2. */
+export function frameEscape(pngBase64: string): string {
+  let transfer = "";
+  for (let i = 0; i < pngBase64.length; i += MAX_PAYLOAD_CHUNK_SIZE) {
+    const more = i + MAX_PAYLOAD_CHUNK_SIZE < pngBase64.length ? 1 : 0;
+    const keys = i === 0 ? `a=T,f=100,t=d,i=${IMAGE_ID},p=${PLACEMENT_ID},C=1,q=2,m=${more}` : `m=${more}`;
+    transfer += `${APC_START}${keys};${pngBase64.slice(i, i + MAX_PAYLOAD_CHUNK_SIZE)}${APC_END}`;
+  }
+  return SYNC_START + HOME + transfer + SYNC_END;
 }
 
-export class Term {
+export function statusEscape({ screen }: FrameGeometry, left: string, right: string): string {
+  const { text, displayWidth } = truncateToDisplayWidth(left.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"), screen.cols);
+  const rightWidth = stringWidth(right);
+  const line =
+    displayWidth + 1 + rightWidth <= screen.cols
+      ? text + " ".repeat(screen.cols - displayWidth - rightWidth) + right
+      : text + " ".repeat(screen.cols - displayWidth);
+  return `${cursorTo(screen.rows, 1)}${ESC}[7m${line}${ESC}[0m`;
+}
+
+export function resizeEscape(geometry: FrameGeometry, imageKept: boolean): string {
+  return imageKept ? cursorTo(geometry.rows + 1, 1) + ERASE_BELOW : CLEAR_SCREEN;
+}
+
+export class Terminal {
+  readonly quitKeys: string;
+  private readonly stdin: TerminalInput;
+  private readonly stdout: TerminalOutput;
   private alt = false;
   private buffer = Buffer.alloc(0);
   private readonly decoder = new TextDecoder();
   private resyncTimer: ReturnType<typeof setTimeout> | null = null;
-  private keyHandler: ((k: Key) => void) | null = null;
+  private quitHandler: (() => void) | null = null;
+  private inputHandler: ((input: Input) => void) | null = null;
   private resizeHandler: (() => void) | null = null;
   private reportHandler: ((params: number[]) => void) | null = null;
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
-  constructor(private readonly controls: Controls) {}
+  constructor(quitKeys: string, stdin: TerminalInput, stdout: TerminalOutput) {
+    this.quitKeys = quitKeys;
+    this.stdin = stdin;
+    this.stdout = stdout;
+  }
 
   size(): ScreenSize {
-    return { cols: process.stdout.columns, rows: process.stdout.rows };
+    return { cols: this.stdout.columns, rows: this.stdout.rows };
   }
 
   write(data: string): void {
-    process.stdout.write(data);
+    this.stdout.write(data);
   }
 
   writeAndWait(data: string): Promise<void> {
-    return new Promise((resolve) => process.stdout.write(data, () => resolve()));
+    return new Promise((resolve) => this.stdout.write(data, () => resolve()));
   }
 
   enableInput(): void {
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
-    process.stdin.on("data", (chunk: Buffer) => this.feed(chunk));
-    process.stdout.on("resize", () => this.resizeHandler?.());
+    this.stdin.setRawMode(true);
+    this.stdin.resume();
+    this.stdin.on("data", (chunk: Buffer) => this.feed(chunk));
+    this.stdout.on("resize", () => this.resizeHandler?.());
   }
 
-  onKey(cb: (k: Key) => void): void {
-    this.keyHandler = cb;
+  onQuit(cb: () => void): void {
+    this.quitHandler = cb;
+  }
+
+  onInput(cb: (input: Input) => void): void {
+    this.inputHandler = cb;
   }
 
   onResizeEvent(cb: () => void): void {
@@ -264,20 +303,20 @@ export class Term {
   }
 
   private input(input: Input): void {
-    const key = this.controls.keymap(input);
-    if (key) this.keyHandler?.(key);
+    if (input.type === "char" && this.quitKeys.includes(input.char)) this.quitHandler?.();
+    else this.inputHandler?.(input);
   }
 
   enterAltScreen(): void {
     this.alt = true;
-    this.write(ALT_ENTER + this.controls.modes.map(setMode).join("") + HIDE_CURSOR + CLEAR_SCREEN);
+    this.write(ALT_ENTER + MOUSE_MODES.map(setMode).join("") + HIDE_CURSOR + CLEAR_SCREEN);
   }
 
   // Pausing still matters: keys typed while Chrome closes are left for the shell.
   restore(): void {
-    const modes = this.controls.modes.toReversed().map(resetMode).join("");
-    if (this.alt) this.write(deleteAll() + SHOW_CURSOR + modes + ALT_EXIT);
-    process.stdin.setRawMode(false);
-    process.stdin.pause();
+    const modes = MOUSE_MODES.toReversed().map(resetMode).join("");
+    if (this.alt) this.write(DELETE_IMAGES + SHOW_CURSOR + modes + ALT_EXIT);
+    this.stdin.setRawMode(false);
+    this.stdin.pause();
   }
 }

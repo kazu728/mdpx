@@ -1,11 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
 import markdownit from "markdown-it";
-import { githubAlerts } from "./alerts.ts";
+import { githubAlerts } from "../../../src/markdown/alerts.ts";
 
 const render = (markdown: string) => markdownit({ html: true }).use(githubAlerts).render(markdown + "\n");
 
 describe("githubAlerts follows GitHub's output", () => {
-  test.each([
+  for (const markdown of [
     "> [!NOTE]\n> x",
     "> [!note]\n> x",
     "> \\[!NOTE]\n> x",
@@ -35,14 +36,16 @@ describe("githubAlerts follows GitHub's output", () => {
     "# a <div>\n\n> [!NOTE]\n> x",
     "- a <div>\n\n> [!NOTE]\n> x",
     "| a <div> |\n|---|\n\n> [!NOTE]\n> x",
-  ])("%j is an alert", (markdown) => {
-    const html = render(markdown);
-    expect(html).toContain('<div class="markdown-alert markdown-alert-note">');
-    expect(html).not.toContain("[!");
-    expect(html).not.toContain("<p></p>");
-  });
+  ]) {
+    test(`${JSON.stringify(markdown)} is an alert`, () => {
+      const html = render(markdown);
+      assert.ok(html.includes('<div class="markdown-alert markdown-alert-note">'));
+      assert.ok(!html.includes("[!"));
+      assert.ok(!html.includes("<p></p>"));
+    });
+  }
 
-  test.each([
+  for (const markdown of [
     "> [!NOTE] title\n> x",
     "> [!NOTE]x\n> y",
     "> [!TIP]",
@@ -68,21 +71,21 @@ describe("githubAlerts follows GitHub's output", () => {
     "a <li>\n\n> [!NOTE]\n> x",
     "**a <div>**\n\n> [!NOTE]\n> x",
     "[a <div>](x)\n\n> [!NOTE]\n> x",
-  ])("%j stays a blockquote", (markdown) => {
-    const html = render(markdown);
-    expect(html).toContain("<blockquote>");
-    expect(html).not.toContain("markdown-alert");
-  });
+  ]) {
+    test(`${JSON.stringify(markdown)} stays a blockquote`, () => {
+      const html = render(markdown);
+      assert.ok(html.includes("<blockquote>"));
+      assert.ok(!html.includes("markdown-alert"));
+    });
+  }
 
   test("the text after the marker is parsed as usual", () => {
-    expect(render("> [!NOTE]\n> **bold**")).toContain("<p><strong>bold</strong></p>");
+    assert.ok(render("> [!NOTE]\n> **bold**").includes("<p><strong>bold</strong></p>"));
   });
 
   test("an alert closes around a blockquote nested in it", () => {
     const html = render("> [!WARNING]\n> body\n>\n> > nested\n>\n> after").replace(/<svg.*<\/svg>/, "").replace(/\n/g, "");
-    expect(html).toBe(
-      '<div class="markdown-alert markdown-alert-warning"><p class="markdown-alert-title">Warning</p>' +
-        "<p>body</p><blockquote><p>nested</p></blockquote><p>after</p></div>",
-    );
+    assert.equal(html, '<div class="markdown-alert markdown-alert-warning"><p class="markdown-alert-title">Warning</p>' +
+        "<p>body</p><blockquote><p>nested</p></blockquote><p>after</p></div>");
   });
 });

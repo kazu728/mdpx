@@ -1,6 +1,6 @@
 import type { Protocol } from "puppeteer-core";
-import type { Input } from "../term.ts";
 import type { FrameGeometry } from "./geometry.ts";
+import type { Input } from "./terminal.ts";
 
 export type MouseEvent = Protocol.Input.DispatchMouseEventRequest;
 export type KeyEvent = Protocol.Input.DispatchKeyEventRequest;
@@ -55,12 +55,15 @@ function firstButton(buttons: number): Button | "none" {
  * are sent at most once per batch, since a trackpad reports hundreds of them for one gesture.
  */
 export class Mouse {
+  private readonly dispatch: (event: MouseEvent) => void;
   private buttons = 0;
   private move: { x: number; y: number } | null = null;
   private wheel = { x: 0, y: 0, deltaX: 0, deltaY: 0 };
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly dispatch: (event: MouseEvent) => void) {}
+  constructor(dispatch: (event: MouseEvent) => void) {
+    this.dispatch = dispatch;
+  }
 
   report(report: MouseReport, geometry: FrameGeometry): void {
     if (report.x >= geometry.widthPx || report.y >= geometry.heightPx) return;
@@ -126,22 +129,6 @@ export class Mouse {
   }
 }
 
-/** Runtime.evaluate reaches the page apart from Input.dispatch*, so a barrier waits for the input before it to land. */
-export class InputQueue {
-  private landed: Promise<void> = Promise.resolve();
-  private held = 0;
-
-  send(dispatch: () => Promise<void> | undefined): void {
-    if (this.held) return this.barrier(async () => dispatch());
-    this.landed = Promise.all([this.landed, dispatch()]).then(() => {});
-  }
-
-  barrier(step: () => Promise<void>): void {
-    this.held++;
-    this.landed = this.landed.then(step).finally(() => this.held--);
-  }
-}
-
 function namedKey(key: string, keyCode: number, text?: string, code = key): KeyEvent[] {
   const base = { key, code, windowsVirtualKeyCode: keyCode };
   return [text ? { type: "keyDown", ...base, text } : { type: "rawKeyDown", ...base }, { type: "keyUp", ...base }];
@@ -160,6 +147,15 @@ const ARROWS: Record<string, KeyEvent[]> = {
 const PAGE_KEYS: Record<string, KeyEvent[]> = { "5": namedKey("PageUp", 33), "6": namedKey("PageDown", 34) };
 const CHAR_KEYS: Record<string, KeyEvent[]> = { "\r": ENTER, " ": SPACE, "\t": TAB, "\x7f": BACKSPACE, "\b": BACKSPACE };
 const CONTROL = /^\p{Cc}$/u;
+const CTRL_LETTER = /^[\x01-\x1a]$/;
+const CDP_CTRL = 2;
+
+function ctrlKey(char: string): KeyEvent[] {
+  const letter = String.fromCharCode(char.charCodeAt(0) + 0x60);
+  const keyCode = char.charCodeAt(0) + 0x40;
+  const base = { key: letter, code: `Key${letter.toUpperCase()}`, windowsVirtualKeyCode: keyCode, modifiers: CDP_CTRL };
+  return [{ type: "rawKeyDown", ...base }, { type: "keyUp", ...base }];
+}
 
 export function keyEvents(input: Input): KeyEvent[] {
   if (input.type === "sequence") {
@@ -168,6 +164,7 @@ export function keyEvents(input: Input): KeyEvent[] {
   }
   const { char } = input;
   if (CHAR_KEYS[char]) return CHAR_KEYS[char];
+  if (CTRL_LETTER.test(char)) return ctrlKey(char);
   if (CONTROL.test(char)) return [];
   return [
     { type: "keyDown", key: char, text: char },

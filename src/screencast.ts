@@ -17,15 +17,16 @@ export interface ScreencastHandlers {
  * comes within STALL_MS of something mdpx did to the page, or of a frame that did not fit.
  */
 export class Screencast {
+  private readonly session: CDPSession;
+  private readonly handlers: ScreencastHandlers;
   private handling = 0;
   private awaited = false;
   private check: ReturnType<typeof setTimeout> | null = null;
   private turn: Promise<void> = Promise.resolve();
 
-  constructor(
-    private readonly session: CDPSession,
-    private readonly handlers: ScreencastHandlers,
-  ) {
+  constructor(session: CDPSession, handlers: ScreencastHandlers) {
+    this.session = session;
+    this.handlers = handlers;
     session.on("Page.screencastFrame", ({ data, sessionId }) => {
       this.handling++;
       this.awaited = !handlers.fits(data);

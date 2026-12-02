@@ -1,9 +1,11 @@
 {
   "name": "mdpx-cli",
   "version": "0.1.9",
-  "description": "Markdown preview in your terminal, with math, Mermaid diagrams, and GitHub styling",
+  "description": "Markdown preview in your terminal, with math, Mermaid diagrams, and GitHub styling; also shows HTML and SVG files",
   "keywords": [
     "markdown",
+    "html",
+    "svg",
     "preview",
     "terminal",
     "cli",
@@ -27,18 +29,20 @@
     "dist"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/main.js",
-    "test": "bun test src/",
-    "test:integration": "bun test integration/",
-    "test:node": "node integration/node-runtime.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test 'test/unit/**/*.test.ts'",
+    "test:integration": "node --test --test-concurrency=1 --test-force-exit --test-timeout=60000 'test/integration/**/*.test.ts'",
+    "test:end-to-end": "node --test --test-force-exit --test-timeout=60000 test/integration/end-to-end.test.ts",
     "typecheck": "tsc",
     "prepublishOnly": "npm run build"
   },
-  "dependencies": {
+  "devDependencies": {
+    "@types/node": "^26.6.10",
     "@vscode/markdown-it-katex": "^1.1.2",
+    "esbuild": "^0.28.2",
     "github-markdown-css": "^5.9.0",
     "katex": "^0.19.1",
     "markdown-it": "^15.0.3",
@@ -46,11 +50,7 @@
     "mermaid": "^12.3.0",
     "puppeteer-core": "25.16.0",
     "shiki": "^4.6.0",
-    "string-width": "^8.3.0"
-  },
-  "devDependencies": {
-    "@types/bun": "^1.4.4",
-    "@types/node": "^24.19.2",
+    "string-width": "^8.3.0",
     "typescript": "^7.0.2"
   }
 }

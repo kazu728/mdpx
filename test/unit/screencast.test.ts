@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { CDPSession } from "puppeteer-core";
-import { Screencast } from "./screencast.ts";
+import { Screencast } from "../../src/screencast.ts";
 
 class Deferred<T> {
   resolve!: (value: T) => void;
@@ -47,36 +48,36 @@ function setup() {
 
 describe("Screencast", () => {
   beforeEach(() => {
-    jest.useFakeTimers();
+    mock.timers.enable({ apis: ["setTimeout"] });
   });
 
   afterEach(() => {
-    jest.useRealTimers();
+    mock.timers.reset();
   });
 
   test("reports a stall once a second has passed without a frame since the first thing mdpx did to the page, and only once", () => {
     const t = setup();
     t.screencast.expectFrame();
-    jest.advanceTimersByTime(600);
+    mock.timers.tick(600);
     t.screencast.expectFrame();
-    jest.advanceTimersByTime(399);
-    expect(t.stalls()).toBe(0);
-    jest.advanceTimersByTime(1);
-    expect(t.stalls()).toBe(1);
-    jest.advanceTimersByTime(10000);
-    expect(t.stalls()).toBe(1);
+    mock.timers.tick(399);
+    assert.equal(t.stalls(), 0);
+    mock.timers.tick(1);
+    assert.equal(t.stalls(), 1);
+    mock.timers.tick(10000);
+    assert.equal(t.stalls(), 1);
   });
 
   test("a frame within the second is enough, and is acked once handled", async () => {
     const t = setup();
     t.screencast.expectFrame();
-    jest.advanceTimersByTime(500);
+    mock.timers.tick(500);
     t.frame(7);
     t.handled[0]!.resolve();
     await settle();
-    jest.advanceTimersByTime(10000);
-    expect(t.stalls()).toBe(0);
-    expect(t.sent).toEqual(["Page.screencastFrameAck 7"]);
+    mock.timers.tick(10000);
+    assert.equal(t.stalls(), 0);
+    assert.deepEqual(t.sent, ["Page.screencastFrameAck 7"]);
   });
 
   test("the second starts only once the frames mdpx is handling are done, since Chrome sends only a few ahead of the acks", async () => {
@@ -84,17 +85,17 @@ describe("Screencast", () => {
     t.frame(1);
     t.frame(2);
     t.screencast.expectFrame();
-    jest.advanceTimersByTime(10000);
+    mock.timers.tick(10000);
     t.handled[0]!.resolve();
     await settle();
-    jest.advanceTimersByTime(10000);
-    expect(t.stalls()).toBe(0);
+    mock.timers.tick(10000);
+    assert.equal(t.stalls(), 0);
     t.handled[1]!.resolve();
     await settle();
-    jest.advanceTimersByTime(999);
-    expect(t.stalls()).toBe(0);
-    jest.advanceTimersByTime(1);
-    expect(t.stalls()).toBe(1);
+    mock.timers.tick(999);
+    assert.equal(t.stalls(), 0);
+    mock.timers.tick(1);
+    assert.equal(t.stalls(), 1);
   });
 
   test("a frame of another size does not count, and starts the wait itself", async () => {
@@ -102,18 +103,18 @@ describe("Screencast", () => {
     t.frame(1, MISFITS);
     t.handled[0]!.resolve();
     await settle();
-    jest.advanceTimersByTime(999);
-    expect(t.stalls()).toBe(0);
-    jest.advanceTimersByTime(1);
-    expect(t.stalls()).toBe(1);
+    mock.timers.tick(999);
+    assert.equal(t.stalls(), 0);
+    mock.timers.tick(1);
+    assert.equal(t.stalls(), 1);
 
     t.frame(2, MISFITS);
     t.handled[1]!.resolve();
     await settle();
-    jest.advanceTimersByTime(500);
+    mock.timers.tick(500);
     t.frame(3);
-    jest.advanceTimersByTime(10000);
-    expect(t.stalls()).toBe(1);
+    mock.timers.tick(10000);
+    assert.equal(t.stalls(), 1);
   });
 
   test("restarts go one at a time, as Chrome refuses a second start", async () => {
@@ -122,10 +123,10 @@ describe("Screencast", () => {
     const first = t.screencast.restart(() => between.promise);
     const second = t.screencast.restart(async () => {});
     await settle();
-    expect(t.sent).toEqual([STOP]);
+    assert.deepEqual(t.sent, [STOP]);
     between.resolve();
     await Promise.all([first, second]);
-    expect(t.sent).toEqual([STOP, START, STOP, START]);
+    assert.deepEqual(t.sent, [STOP, START, STOP, START]);
   });
 
   test("the first start stops the screencast too, so it can follow a restart that came first", async () => {
@@ -135,13 +136,13 @@ describe("Screencast", () => {
     const start = t.screencast.start();
     between.resolve();
     await Promise.all([restart, start]);
-    expect(t.sent).toEqual([STOP, START, STOP, START]);
+    assert.deepEqual(t.sent, [STOP, START, STOP, START]);
   });
 
   test("a restart whose step in between fails still starts the screencast, and fails", async () => {
     const t = setup();
-    await expect(t.screencast.restart(() => Promise.reject(new Error("viewport")))).rejects.toThrow("viewport");
-    expect(t.sent).toEqual([STOP, START]);
+    await assert.rejects(t.screencast.restart(() => Promise.reject(new Error("viewport"))), { message: "viewport" });
+    assert.deepEqual(t.sent, [STOP, START]);
   });
 
   test("a restart that fails leaves the next one to run", async () => {
@@ -149,8 +150,8 @@ describe("Screencast", () => {
     t.failing.add(STOP);
     const failed = t.screencast.restart(async () => {});
     const next = t.screencast.restart(async () => {});
-    await expect(failed).rejects.toThrow(`${STOP} failed`);
+    await assert.rejects(failed, { message: `${STOP} failed` });
     await next;
-    expect(t.sent).toEqual([STOP, STOP, START]);
+    assert.deepEqual(t.sent, [STOP, STOP, START]);
   });
 });

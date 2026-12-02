@@ -1,5 +1,5 @@
 {
-  description = "A Markdown viewer for kitty graphics terminals, driven by Chrome snapshots";
+  description = "A viewer for Markdown, HTML and SVG files in kitty graphics terminals, drawn by Chrome";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -15,7 +15,7 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.bun ];
+          packages = [ pkgs.nodejs_26 ];
         };
       });
     };
