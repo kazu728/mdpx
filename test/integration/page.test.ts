@@ -5,14 +5,14 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
-import { Chrome, resolveExecutable } from "../src/chrome.ts";
-import { FakeTerminal } from "../src/fake-terminal.ts";
-import { HERDR_FILE_TRANSFER_BYTES, resolveFrameGeometry, type FrameGeometry } from "../src/geometry.ts";
-import { keyEvents } from "../src/input.ts";
-import { Page, type DialogType, type PageEvents } from "../src/page.ts";
-import { Terminal } from "../src/terminal.ts";
-import { Viewer } from "../src/viewer.ts";
-import { watchFile } from "../src/watch.ts";
+import { Chrome, resolveExecutable } from "../../src/chrome.ts";
+import { FakeTerminal } from "../support/fake-terminal.ts";
+import { HERDR_FILE_TRANSFER_BYTES, resolveFrameGeometry, type FrameGeometry } from "../../src/geometry.ts";
+import { keyEvents } from "../../src/input.ts";
+import { Page, type DialogType, type PageEvents } from "../../src/page.ts";
+import { Terminal } from "../../src/terminal.ts";
+import { Viewer } from "../../src/viewer.ts";
+import { watchFile } from "../../src/watch.ts";
 
 const exe = await resolveExecutable();
 

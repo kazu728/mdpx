@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import puppeteer from "puppeteer-core";
-import { findOnPath, resolveExecutable } from "./chrome.ts";
+import { findOnPath, resolveExecutable } from "../../src/chrome.ts";
 
 let root: string;
 

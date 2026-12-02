@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, mock, test } from "node:test";
-import { FakeTerminal } from "./fake-terminal.ts";
-import { resolveFrameGeometry } from "./geometry.ts";
-import { frameEscape, resizeEscape, sanitizeTerminalBlock, statusEscape, Terminal, type Input } from "./terminal.ts";
+import { FakeTerminal } from "../support/fake-terminal.ts";
+import { resolveFrameGeometry } from "../../src/geometry.ts";
+import { frameEscape, resizeEscape, sanitizeTerminalBlock, statusEscape, Terminal, type Input } from "../../src/terminal.ts";
 
 const ESC = "\x1b";
 

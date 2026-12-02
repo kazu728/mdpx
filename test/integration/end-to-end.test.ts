@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, afterEach, before, describe, test } from "node:test";
-import { resolveExecutable } from "../src/chrome.ts";
-import { decodePng } from "./png.ts";
+import { resolveExecutable } from "../../src/chrome.ts";
+import { decodePng } from "../support/png.ts";
 
 const exe = await resolveExecutable();
 
 /** The CLI under test: the one in src, or a built one named by MDPX_ENTRY. */
-const ENTRY = process.env.MDPX_ENTRY ?? join(import.meta.dirname, "../src/main.ts");
-const TTY = pathToFileURL(join(import.meta.dirname, "tty.ts")).href;
+const ENTRY = process.env.MDPX_ENTRY ?? join(import.meta.dirname, "../../src/main.ts");
+const TTY = pathToFileURL(join(import.meta.dirname, "../support/tty.ts")).href;
 
 const ESC = "\x1b";
 const CELL_SIZE_QUERY = `${ESC}[16t`;

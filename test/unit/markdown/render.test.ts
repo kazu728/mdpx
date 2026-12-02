@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
-import { renderMarkdown } from "./render.ts";
+import { renderMarkdown } from "../../../src/markdown/render.ts";
 
 describe("renderMarkdown", () => {
   test("renders the whole file, raw HTML and reference links included", async () => {

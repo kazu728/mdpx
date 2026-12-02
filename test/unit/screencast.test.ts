@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { CDPSession } from "puppeteer-core";
-import { Screencast } from "./screencast.ts";
+import { Screencast } from "../../src/screencast.ts";
 
 class Deferred<T> {
   resolve!: (value: T) => void;

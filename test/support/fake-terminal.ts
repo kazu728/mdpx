@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { ScreenSize } from "./geometry.ts";
+import type { ScreenSize } from "../../src/geometry.ts";
 
 export class FakeTerminal {
   readonly written: string[] = [];

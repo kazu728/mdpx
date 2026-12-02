@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { FakeTerminal } from "./fake-terminal.ts";
-import { resolveFrameGeometry } from "./geometry.ts";
-import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent, type MouseReport } from "./input.ts";
-import { Terminal, type Input } from "./terminal.ts";
+import { FakeTerminal } from "../support/fake-terminal.ts";
+import { resolveFrameGeometry } from "../../src/geometry.ts";
+import { keyEvents, Mouse, parseMouse, type KeyEvent, type MouseEvent, type MouseReport } from "../../src/input.ts";
+import { Terminal, type Input } from "../../src/terminal.ts";
 
 const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };

@@ -5,11 +5,11 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
-import { Chrome, resolveExecutable } from "../src/chrome.ts";
-import { resolveFrameGeometry } from "../src/geometry.ts";
-import { keyEvents } from "../src/input.ts";
-import { markdownShell } from "../src/markdown/page.ts";
-import { Page, type PageEvents } from "../src/page.ts";
+import { Chrome, resolveExecutable } from "../../src/chrome.ts";
+import { resolveFrameGeometry } from "../../src/geometry.ts";
+import { keyEvents } from "../../src/input.ts";
+import { markdownShell } from "../../src/markdown/page.ts";
+import { Page, type PageEvents } from "../../src/page.ts";
 
 const exe = await resolveExecutable();
 

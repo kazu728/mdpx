@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
-import { fakePng } from "./fake-png.ts";
-import { FakeTerminal } from "./fake-terminal.ts";
-import { resolveFrameGeometry, type FrameGeometry, type ScreenSize } from "./geometry.ts";
-import type { KeyEvent, MouseEvent } from "./input.ts";
-import type { PageEvents } from "./page.ts";
-import { Terminal } from "./terminal.ts";
-import { FrameGate, Viewer, type ViewedPage } from "./viewer.ts";
+import { fakePng } from "../support/fake-png.ts";
+import { FakeTerminal } from "../support/fake-terminal.ts";
+import { resolveFrameGeometry, type FrameGeometry, type ScreenSize } from "../../src/geometry.ts";
+import type { KeyEvent, MouseEvent } from "../../src/input.ts";
+import type { PageEvents } from "../../src/page.ts";
+import { Terminal } from "../../src/terminal.ts";
+import { FrameGate, Viewer, type ViewedPage } from "../../src/viewer.ts";
 
 const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };

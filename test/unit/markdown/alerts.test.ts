@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import markdownit from "markdown-it";
-import { githubAlerts } from "./alerts.ts";
+import { githubAlerts } from "../../../src/markdown/alerts.ts";
 
 const render = (markdown: string) => markdownit({ html: true }).use(githubAlerts).render(markdown + "\n");
 
