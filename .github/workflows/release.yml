@@ -13,13 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: oven-sh/setup-bun@v2.2.0
       - uses: actions/setup-node@v7.1.0
         with:
-          node-version: "24"
+          node-version: "26"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
-      - run: bun install --frozen-lockfile
+      - run: npm ci
       - name: Check the release tag against the package version
         env:
           TAG: ${{ github.event.release.tag_name }}
@@ -29,5 +28,5 @@ jobs:
             echo "release tag $TAG does not match package.json $version"
             exit 1
           }
-      - run: bun run test
+      - run: npm test
       - run: npm publish

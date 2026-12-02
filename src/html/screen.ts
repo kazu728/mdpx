@@ -17,9 +17,12 @@ const QUIT_HINT = "Ctrl-C:quit";
 const C1_CONTROLS = /[\x80-\x9f]/g;
 
 export class FrameGate {
+  private geometry: FrameGeometry;
   private last: string | null = null;
 
-  constructor(private geometry: FrameGeometry) {}
+  constructor(geometry: FrameGeometry) {
+    this.geometry = geometry;
+  }
 
   expect(geometry: FrameGeometry): void {
     this.geometry = geometry;

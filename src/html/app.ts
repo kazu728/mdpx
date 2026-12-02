@@ -63,6 +63,7 @@ export interface HtmlAppDeps {
 }
 
 export class HtmlApp {
+  private readonly deps: HtmlAppDeps;
   private readonly scale: number;
   private geometry: FrameGeometry;
   private readonly gate: FrameGate;
@@ -79,7 +80,8 @@ export class HtmlApp {
   private following = false;
   private notice = "";
 
-  constructor(private readonly deps: HtmlAppDeps) {
+  constructor(deps: HtmlAppDeps) {
+    this.deps = deps;
     this.document = basename(deps.path);
     this.scale = pageScale(deps.cell);
     this.geometry = this.measure(deps.cell);

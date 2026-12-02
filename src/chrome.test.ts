@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import puppeteer from "puppeteer-core";
 import { findOnPath, resolveExecutable } from "./chrome.ts";
 
@@ -24,7 +25,7 @@ describe("resolveExecutable", () => {
   });
 
   afterEach(() => {
-    mock.restore();
+    mock.restoreAll();
     process.env.PATH = env.PATH;
     if (env.override) process.env.PUPPETEER_EXECUTABLE_PATH = env.override;
   });
@@ -32,29 +33,31 @@ describe("resolveExecutable", () => {
   test("uses the Chrome puppeteer names when it is installed", async () => {
     const chrome = join(root, "Google Chrome");
     await writeFile(chrome, "", { mode: 0o755 });
-    spyOn(puppeteer, "executablePath").mockResolvedValue(chrome);
+    mock.method(puppeteer, "executablePath", async () => chrome);
 
-    expect(await resolveExecutable()).toBe(chrome);
+    assert.equal(await resolveExecutable(), chrome);
   });
 
   test("searches PATH when puppeteer names a Chrome that is not installed", async () => {
     await writeFile(join(root, "chromium"), "", { mode: 0o755 });
-    spyOn(puppeteer, "executablePath").mockResolvedValue(join(root, "Google Chrome"));
+    mock.method(puppeteer, "executablePath", async () => join(root, "Google Chrome"));
 
-    expect(await resolveExecutable()).toBe(join(root, "chromium"));
+    assert.equal(await resolveExecutable(), join(root, "chromium"));
   });
 
   test("searches PATH when puppeteer has no Chrome for this platform", async () => {
     await writeFile(join(root, "chromium"), "", { mode: 0o755 });
-    spyOn(puppeteer, "executablePath").mockRejectedValue(new Error("unsupported platform"));
+    mock.method(puppeteer, "executablePath", async () => {
+      throw new Error("unsupported platform");
+    });
 
-    expect(await resolveExecutable()).toBe(join(root, "chromium"));
+    assert.equal(await resolveExecutable(), join(root, "chromium"));
   });
 
   test("finds nothing when neither exists", async () => {
-    spyOn(puppeteer, "executablePath").mockResolvedValue(join(root, "Google Chrome"));
+    mock.method(puppeteer, "executablePath", async () => join(root, "Google Chrome"));
 
-    expect(await resolveExecutable()).toBeNull();
+    assert.equal(await resolveExecutable(), null);
   });
 });
 
@@ -70,8 +73,8 @@ describe("findOnPath", () => {
     await writeFile(join(second, "chromium"), "", { mode: 0o755 });
     const path = [relative(process.cwd(), local), first, second].join(delimiter);
 
-    expect(findOnPath(["google-chrome", "chromium", "chromium-browser"], path)).toBe(join(second, "chromium"));
-    expect(findOnPath(["google-chrome"], path)).toBeNull();
+    assert.equal(findOnPath(["google-chrome", "chromium", "chromium-browser"], path), join(second, "chromium"));
+    assert.equal(findOnPath(["google-chrome"], path), null);
   });
 
   test("skips Snap launchers but not other wrapper scripts", async () => {
@@ -81,6 +84,6 @@ describe("findOnPath", () => {
     await writeFile(join(dir, "chromium-browser"), '#!/bin/sh\nexec /snap/bin/chromium "$@"\n', { mode: 0o755 });
     await writeFile(join(dir, "google-chrome"), '#!/bin/sh\nexec /usr/lib/chromium/chromium "$@"\n', { mode: 0o755 });
 
-    expect(findOnPath(["chromium", "chromium-browser", "google-chrome"], dir)).toBe(join(dir, "google-chrome"));
+    assert.equal(findOnPath(["chromium", "chromium-browser", "google-chrome"], dir), join(dir, "google-chrome"));
   });
 });

@@ -55,12 +55,15 @@ function firstButton(buttons: number): Button | "none" {
  * are sent at most once per batch, since a trackpad reports hundreds of them for one gesture.
  */
 export class Mouse {
+  private readonly dispatch: (event: MouseEvent) => void;
   private buttons = 0;
   private move: { x: number; y: number } | null = null;
   private wheel = { x: 0, y: 0, deltaX: 0, deltaY: 0 };
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly dispatch: (event: MouseEvent) => void) {}
+  constructor(dispatch: (event: MouseEvent) => void) {
+    this.dispatch = dispatch;
+  }
 
   report(report: MouseReport, geometry: FrameGeometry): void {
     if (report.x >= geometry.widthPx || report.y >= geometry.heightPx) return;

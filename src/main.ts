@@ -65,7 +65,7 @@ async function runApp(path: string, html: boolean): Promise<void> {
     );
   }
 
-  const term = new Term(html ? htmlControls : markdownControls);
+  const term = new Term(html ? htmlControls : markdownControls, process.stdin, process.stdout);
   term.enableInput();
 
   const chrome = new Chrome(chromeExecutable);

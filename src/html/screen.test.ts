@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
 import { resolveFrameGeometry } from "./geometry.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 import { fakePng } from "./test-png.ts";
@@ -20,25 +21,25 @@ describe("FrameGate", () => {
     const gate = new FrameGate(G);
     const a = fakePng(G.widthPx, G.heightPx, "a");
     const b = fakePng(G.widthPx, G.heightPx, "b");
-    expect(gate.accept(fakePng(G.widthPx, G.heightPx - 1, "a"))).toBe(false);
-    expect(gate.accept(fakePng(G.widthPx / 2, G.heightPx / 2, "a"))).toBe(false);
-    expect(gate.accept(a)).toBe(true);
-    expect(gate.accept(a)).toBe(false);
-    expect(gate.accept(b)).toBe(true);
-    expect(gate.accept(a)).toBe(true);
+    assert.equal(gate.accept(fakePng(G.widthPx, G.heightPx - 1, "a")), false);
+    assert.equal(gate.accept(fakePng(G.widthPx / 2, G.heightPx / 2, "a")), false);
+    assert.equal(gate.accept(a), true);
+    assert.equal(gate.accept(a), false);
+    assert.equal(gate.accept(b), true);
+    assert.equal(gate.accept(a), true);
   });
 
   test("after a resize, frames of the old size are dropped and the first new one is sent even if it repeats", () => {
     const gate = new FrameGate(G);
     const old = fakePng(G.widthPx, G.heightPx, "a");
-    expect(gate.accept(old)).toBe(true);
+    assert.equal(gate.accept(old), true);
     gate.expect(SMALLER);
-    expect(gate.accept(old)).toBe(false);
+    assert.equal(gate.accept(old), false);
     const fresh = fakePng(SMALLER.widthPx, SMALLER.heightPx, "a");
-    expect(gate.accept(fresh)).toBe(true);
-    expect(gate.accept(fresh)).toBe(false);
+    assert.equal(gate.accept(fresh), true);
+    assert.equal(gate.accept(fresh), false);
     gate.expect(SMALLER);
-    expect(gate.accept(fresh)).toBe(true);
+    assert.equal(gate.accept(fresh), true);
   });
 });
 
@@ -46,35 +47,35 @@ describe("frameEscape", () => {
   test("replaces one fixed image and placement at the top left, in one synchronized update", () => {
     const png = "A".repeat(4096 * 2 + 10);
     const escape = frameEscape(png);
-    expect(escape.startsWith(`${ESC}[?2026h${ESC}[H${ESC}_G`)).toBe(true);
-    expect(escape.endsWith(`${ESC}\\${ESC}[?2026l`)).toBe(true);
+    assert.equal(escape.startsWith(`${ESC}[?2026h${ESC}[H${ESC}_G`), true);
+    assert.equal(escape.endsWith(`${ESC}\\${ESC}[?2026l`), true);
     const chunks = commands(escape);
-    expect(chunks.map((c) => c.payload).join("")).toBe(png);
-    expect(chunks.map((c) => c.keys)).toStrictEqual([
+    assert.equal(chunks.map((c) => c.payload).join(""), png);
+    assert.deepEqual(chunks.map((c) => c.keys), [
       { a: "T", f: "100", t: "d", i: "1", p: "1", C: "1", q: "2", m: "1" },
       { m: "1" },
       { m: "0" },
     ]);
-    expect(commands(frameEscape("Zm9v"))[0]!.keys).toMatchObject({ i: "1", p: "1" });
+    assert.partialDeepStrictEqual(commands(frameEscape("Zm9v"))[0]!.keys, { i: "1", p: "1" });
   });
 });
 
 describe("statusEscape", () => {
   test("fills the last row with the file name and notice, cut to the width and with control characters defused", () => {
     const escape = statusEscape(SMALLER, "page.html  blocked https://example.com/\x1b[31m\u009b2J");
-    expect(escape.startsWith(`${ESC}[25;1H${ESC}[7m`)).toBe(true);
+    assert.equal(escape.startsWith(`${ESC}[25;1H${ESC}[7m`), true);
     const line = escape.slice(`${ESC}[25;1H${ESC}[7m`.length, -`${ESC}[0m`.length);
-    expect(line).toHaveLength(80);
-    expect(line).toStartWith("page.html  blocked https://example.com/?[31m?2J");
-    expect(line).toEndWith("Ctrl-C:quit");
+    assert.equal(line.length, 80);
+    assert.ok(line.startsWith("page.html  blocked https://example.com/?[31m?2J"));
+    assert.ok(line.endsWith("Ctrl-C:quit"));
     const narrow = statusEscape(resolveFrameGeometry({ cols: 12, rows: 5 }, CELL, 2, null), "a-long-file-name.html");
-    expect(narrow).toContain(`${ESC}[7ma-long-file-${ESC}[0m`);
+    assert.ok(narrow.includes(`${ESC}[7ma-long-file-${ESC}[0m`));
   });
 });
 
 describe("resizeEscape", () => {
   test("keeps the image when its size holds, clearing only below it; otherwise clears it too", () => {
-    expect(resizeEscape(G, true)).toBe(`${ESC}[33;1H${ESC}[J`);
-    expect(resizeEscape(G, false)).toBe(`${ESC}[2J`);
+    assert.equal(resizeEscape(G, true), `${ESC}[33;1H${ESC}[J`);
+    assert.equal(resizeEscape(G, false), `${ESC}[2J`);
   });
 });

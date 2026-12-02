@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { CDPSession, Page as BrowserPage } from "puppeteer-core";
 import { Chrome, resolveExecutable } from "../src/chrome.ts";
@@ -11,6 +12,7 @@ import { resolveFrameGeometry, type FrameGeometry } from "../src/html/geometry.t
 import { keyEvents } from "../src/html/input.ts";
 import { HtmlPage, launchOptions, type DialogType, type PageEvents } from "../src/html/page.ts";
 import { Term } from "../src/term.ts";
+import { FakeTerminal } from "../src/test-terminal.ts";
 import { watchFile } from "../src/watch.ts";
 
 const exe = await resolveExecutable();
@@ -23,7 +25,7 @@ const ESC = "\x1b";
 const PNG_IHDR_WIDTH_OFFSET = 16;
 const PNG_IHDR_HEIGHT_OFFSET = 20;
 
-const fixture = (name: string) => pathToFileURL(resolve(import.meta.dir, "fixtures", name)).href;
+const fixture = (name: string) => pathToFileURL(resolve(import.meta.dirname, "fixtures", name)).href;
 
 function fits(png: string, g: FrameGeometry): boolean {
   const data = Buffer.from(png, "base64");
@@ -123,20 +125,19 @@ function scrollbarRows(browserPage: BrowserPage, png: string): Promise<number> {
   }, png);
 }
 
-// One Chrome for the whole file: under Bun, launching Chrome over a pipe now and then hangs.
-describe.skipIf(!exe)("html page", () => {
+describe("html page", { skip: !exe && "no Chrome" }, () => {
   const seen = recorder();
   let chrome: Chrome;
   let browserPage: BrowserPage;
   let page: HtmlPage;
 
-  beforeAll(async () => {
+  before(async () => {
     chrome = new Chrome(exe!);
     browserPage = await chrome.launch(launchOptions(SCALE));
     page = await HtmlPage.open(browserPage, fixture("page.html"), PANE, "light", seen);
-  }, 30000);
+  });
 
-  afterAll(async () => {
+  after(async () => {
     await chrome?.close();
   });
 
@@ -150,7 +151,7 @@ describe.skipIf(!exe)("html page", () => {
 
   test("an HTML page is laid out at the image's CSS size and streams frames of the image's size, also after a resize", async () => {
     await until(() => seen.frames.some((f) => fits(f, PANE)));
-    expect(await browserPage.evaluate(() => [devicePixelRatio, innerWidth, innerHeight])).toEqual([
+    assert.deepEqual(await browserPage.evaluate(() => [devicePixelRatio, innerWidth, innerHeight]), [
       SCALE,
       PANE.widthCss,
       PANE.heightCss,
@@ -158,13 +159,13 @@ describe.skipIf(!exe)("html page", () => {
     const settled = seen.frames.length;
     await browserPage.evaluate(() => scrollBy(0, 400));
     await until(() => seen.frames.length > settled);
-    expect(seen.frames.slice(settled).every((f) => fits(f, PANE))).toBe(true);
+    assert.equal(seen.frames.slice(settled).every((f) => fits(f, PANE)), true);
 
     // Right after a resize Chrome sometimes sends one frame of neither size first; the screen drops it.
     const smaller = resolveFrameGeometry({ cols: 80, rows: 25 }, CELL, SCALE, null);
     await page.resize(smaller);
     await until(() => fits(seen.frames.at(-1)!, smaller));
-  }, 30000);
+  });
 
   test("a wheel turned past the end leaves nothing that moves the page after a script scrolls it and a click", async () => {
     await show(fixture("page.html"), PANE);
@@ -178,14 +179,14 @@ describe.skipIf(!exe)("html page", () => {
     await page.mouse({ type: "mousePressed", x: 200, y: 50, button: "left", buttons: 1, clickCount: 1 });
     await page.mouse({ type: "mouseReleased", x: 200, y: 50, button: "left", buttons: 0, clickCount: 1 });
     await sleep(600);
-    expect(await browserPage.evaluate(() => scrollY)).toBe(0);
-  }, 30000);
+    assert.equal(await browserPage.evaluate(() => scrollY), 0);
+  });
 
   test("an SVG fills the image of a wide Herdr pane narrowed to the file transfer limit", async () => {
     const wide = resolveFrameGeometry({ cols: 400, rows: 80 }, CELL, SCALE, HERDR_FILE_TRANSFER_BYTES);
     await show(fixture("figure.svg"), wide);
-    expect(await browserPage.evaluate(() => document.documentElement.localName)).toBe("svg");
-  }, 30000);
+    assert.equal(await browserPage.evaluate(() => document.documentElement.localName), "svg");
+  });
 
   test("links, location changes and new windows that leave file: are stopped and named, and the page stays, in frames of the pane's size", async () => {
     await show(fixture("links.html"), PANE);
@@ -200,16 +201,16 @@ describe.skipIf(!exe)("html page", () => {
       await until(() => seen.stopped.includes(url));
     }
     await until(async () => (await browserPage.browser().pages()).length === 1);
-    expect(seen.stopped).toEqual(attempts.map(([, url]) => url));
-    expect(await browserPage.evaluate(() => location.href)).toBe(fixture("links.html"));
+    assert.deepEqual(seen.stopped, attempts.map(([, url]) => url));
+    assert.equal(await browserPage.evaluate(() => location.href), fixture("links.html"));
     const frames = seen.frames.length;
     await browserPage.evaluate(() => (document.body.style.background = "#ffd33d"));
     await until(() => seen.frames.slice(frames).some((f) => fits(f, PANE)));
-  }, 30000);
+  });
 
   const blank = { x: PANE.widthCss / 2, y: PANE.heightCss - 10, button: "left", clickCount: 1 } as const;
 
-  test.each([
+  const restarters: [string, () => Promise<unknown>][] = [
     [
       "a click it passes on",
       async () => {
@@ -225,18 +226,21 @@ describe.skipIf(!exe)("html page", () => {
     ],
     ["a switch of the theme", () => page.setTheme("dark")],
     ["a new window it closes", () => browserPage.click("#tab")],
-  ] as const)("once Chrome stops sending frames, they come again after %s, showing the page as it is", async (_, act) => {
-    await show(fixture("links.html"), PANE);
-    await (page as unknown as { session: CDPSession }).session.send("Page.stopScreencast");
-    await sleep(300);
-    const frames = seen.frames.length;
-    const blue: Rgb = [47, 129, 247];
-    await browserPage.evaluate((c) => (document.body.style.background = `rgb(${c.join()})`), blue);
-    await sleep(1500);
-    expect(seen.frames).toHaveLength(frames);
-    await act();
-    await until(async () => near(await colorAt(browserPage, seen.frames.at(-1)!, blank.x * SCALE, blank.y * SCALE), blue));
-  }, 30000);
+  ];
+  for (const [cause, act] of restarters) {
+    test(`once Chrome stops sending frames, they come again after ${cause}, showing the page as it is`, async () => {
+      await show(fixture("links.html"), PANE);
+      await (page as unknown as { session: CDPSession }).session.send("Page.stopScreencast");
+      await sleep(300);
+      const frames = seen.frames.length;
+      const blue: Rgb = [47, 129, 247];
+      await browserPage.evaluate((c) => (document.body.style.background = `rgb(${c.join()})`), blue);
+      await sleep(1500);
+      assert.equal(seen.frames.length, frames);
+      await act();
+      await until(async () => near(await colorAt(browserPage, seen.frames.at(-1)!, blank.x * SCALE, blank.y * SCALE), blue));
+    });
+  }
 
   test("a file: link opens in the page, also when it asks for a new window, in frames of the pane's size", async () => {
     await show(fixture("links.html"), PANE);
@@ -249,9 +253,9 @@ describe.skipIf(!exe)("html page", () => {
     await browserPage.goto(fixture("links.html"));
     await browserPage.click("#local");
     await until(() => browserPage.url() === fixture("page.html"));
-    expect(seen.stopped).toEqual([]);
-    expect(seen.visited).toEqual([fixture("page.html"), fixture("links.html"), fixture("page.html")]);
-  }, 30000);
+    assert.deepEqual(seen.stopped, []);
+    assert.deepEqual(seen.visited, [fixture("page.html"), fixture("links.html"), fixture("page.html")]);
+  });
 
   test("dialogs are named and closed at once, confirm and prompt as cancelled, and frames go on after each", async () => {
     seen.reset();
@@ -265,27 +269,27 @@ describe.skipIf(!exe)("html page", () => {
     ];
     for (const { selector, answer, background } of asked) {
       await browserPage.click(selector);
-      expect(await browserPage.evaluate(() => (window as unknown as { answer: unknown }).answer)).toBe(answer);
+      assert.equal(await browserPage.evaluate(() => (window as unknown as { answer: unknown }).answer), answer);
       const frames = seen.frames.length;
       await browserPage.evaluate((color) => (document.body.style.background = color), background);
       await until(() => seen.frames.length > frames);
     }
-    expect(seen.dialogs).toEqual([["alert", "Loaded"], ...asked.map((a) => a.dialog)]);
+    assert.deepEqual(seen.dialogs, [["alert", "Loaded"], ...asked.map((a) => a.dialog)]);
 
     await browserPage.click("#leave");
     await until(() => browserPage.url() === fixture("page.html"));
-    expect(seen.dialogs.at(-1)).toEqual(["beforeunload", ""]);
-  }, 30000);
+    assert.deepEqual(seen.dialogs.at(-1), ["beforeunload", ""]);
+  });
 
   test("a long page shows its scrollbar while it scrolls", async () => {
     await show(fixture("page.html"), PANE);
     await browserPage.mouse.move(PANE.widthCss / 2, PANE.heightCss / 2);
     await browserPage.mouse.wheel({ deltaY: 600 });
     await until(async () => (await scrollbarRows(browserPage, seen.frames.at(-1)!)) > 0);
-  }, 30000);
+  });
 
   async function terminal(): Promise<(bytes: string) => void> {
-    const path = resolve(import.meta.dir, "fixtures", "controls.html");
+    const path = resolve(import.meta.dirname, "fixtures", "controls.html");
     const app = new HtmlApp({
       term: { size: () => SCREEN, write: () => {}, writeAndWait: async () => {} },
       cell: CELL,
@@ -298,10 +302,12 @@ describe.skipIf(!exe)("html page", () => {
         throw e;
       },
     });
-    const term = new Term(htmlControls);
+    const fake = new FakeTerminal(SCREEN);
+    const term = new Term(htmlControls, fake.stdin, fake.stdout);
+    term.enableInput();
     term.onKey((k) => app.key(k));
     await new Promise((r) => setTimeout(r, 0));
-    return (bytes) => (term as unknown as { feed(b: Buffer): void }).feed(Buffer.from(bytes));
+    return (bytes) => fake.type(bytes);
   }
 
   const sgr = (code: number, [x, y]: readonly [number, number], final = "M") =>
@@ -327,7 +333,7 @@ describe.skipIf(!exe)("html page", () => {
     const { center } = await box("#button");
     send(sgr(MOVE, center) + sgr(PRESS, center) + sgr(PRESS, center, "m"));
     await until(async () => (await data("#button", "clicks")) === "1");
-  }, 30000);
+  });
 
   test("a slider follows a drag, and a drag released outside the pane ends where it left", async () => {
     await show(fixture("controls.html"), PANE);
@@ -339,25 +345,25 @@ describe.skipIf(!exe)("html page", () => {
     for (let f = 0.1; f <= 0.5; f += 0.1) send(sgr(DRAG, along(f)));
     send(sgr(PRESS, along(0.5), "m"));
     await until(async () => (await data("body", "mouseups")) === "1");
-    expect(Number(await value("#slider", "value"))).toBeWithin(45, 56);
+    assert.ok(Number(await value("#slider", "value")) >= 45 && Number(await value("#slider", "value")) < 56);
 
     send(sgr(PRESS, along(0.5)));
     for (let f = 0.6; f <= 1.2; f += 0.1) send(sgr(DRAG, along(f)));
     send(sgr(MOVE, [left, middle + 200]));
     await until(async () => (await data("body", "mouseups")) === "2");
-    expect(await value("#slider", "value")).toBe("100");
+    assert.equal(await value("#slider", "value"), "100");
     for (let f = 1; f >= 0; f -= 0.25) send(sgr(MOVE, along(f)));
     await new Promise((r) => setTimeout(r, 100));
-    expect(await value("#slider", "value")).toBe("100");
-    expect(await data("body", "mouseups")).toBe("2");
-  }, 30000);
+    assert.equal(await value("#slider", "value"), "100");
+    assert.equal(await data("body", "mouseups"), "2");
+  });
 
   test("the wheel scrolls the page one cell per report", async () => {
     await show(fixture("controls.html"), PANE);
     const send = await terminal();
     send(sgr(WHEEL_DOWN, [300, 300]).repeat(6));
     await until(async () => (await browserPage.evaluate(() => scrollY)) === 6 * (CELL.cellHpx / SCALE));
-  }, 30000);
+  });
 
   test("text typed into a field lands there, edited by Backspace and the arrows", async () => {
     await show(fixture("controls.html"), PANE);
@@ -366,7 +372,7 @@ describe.skipIf(!exe)("html page", () => {
     send(sgr(PRESS, center) + sgr(PRESS, center, "m"));
     send("héllo\x7f!" + `${ESC}[D` + "x" + `${ESC}[C` + " あ😀");
     await until(async () => (await value("#field", "value")) === "héllx! あ😀");
-  }, 30000);
+  });
 
   const [UP, DOWN, RIGHT, LEFT] = [`${ESC}[A`, `${ESC}[B`, `${ESC}[C`, `${ESC}[D`] as const;
 
@@ -377,11 +383,11 @@ describe.skipIf(!exe)("html page", () => {
     await browserPage.focus("#fruit");
     send(DOWN + DOWN + DOWN + UP + LEFT + RIGHT);
     await until(async () => (await data("#fruit", "keys")) === "ArrowDown ArrowDown ArrowDown ArrowUp ArrowLeft ArrowRight ");
-    expect(await data("#fruit", "inputs")).toBe("4 5 4 0 4 ");
-    expect(await data("#fruit", "changes")).toBe("4 5 4 0 4 ");
-    expect(await value("#fruit", "selectedIndex")).toBe(4);
+    assert.equal(await data("#fruit", "inputs"), "4 5 4 0 4 ");
+    assert.equal(await data("#fruit", "changes"), "4 5 4 0 4 ");
+    assert.equal(await value("#fruit", "selectedIndex"), 4);
     await until(async () => near(await background(seen.frames.at(-1)!), [47, 129, 247]));
-  }, 30000);
+  });
 
   test("a select keeps its value when the page takes the arrow", async () => {
     await show(fixture("select.html"), PANE);
@@ -389,9 +395,9 @@ describe.skipIf(!exe)("html page", () => {
     await browserPage.focus("#kept");
     send(DOWN);
     await until(async () => (await data("#kept", "keys")) === "ArrowDown ");
-    expect(await value("#kept", "selectedIndex")).toBe(0);
-    expect(await data("#kept", "changes")).toBeUndefined();
-  }, 30000);
+    assert.equal(await value("#kept", "selectedIndex"), 0);
+    assert.equal(await data("#kept", "changes"), undefined);
+  });
 
   const DARK: Rgb = [13, 17, 23];
   const LIGHT: Rgb = [255, 255, 255];
@@ -408,16 +414,16 @@ describe.skipIf(!exe)("html page", () => {
 
     send("t");
     await until(async () => near(await background(seen.frames.at(-1)!), DARK));
-    expect(await dark()).toBe(true);
+    assert.equal(await dark(), true);
     send("x");
-    expect(await keys("x")).toBe("x");
+    assert.equal(await keys("x"), "x");
 
     send("t");
     await until(async () => near(await background(seen.frames.at(-1)!), LIGHT));
-    expect(await dark()).toBe(false);
+    assert.equal(await dark(), false);
     send("y");
-    expect(await keys("y")).toBe("xy");
-  }, 30000);
+    assert.equal(await keys("y"), "xy");
+  });
 
   test("t is typed into a field that has focus, also right after the click that gave it, and the theme stays", async () => {
     await show(fixture("controls.html"), PANE);
@@ -425,9 +431,9 @@ describe.skipIf(!exe)("html page", () => {
     const { center } = await box("#field");
     send(sgr(PRESS, center) + sgr(PRESS, center, "m") + "t");
     await until(async () => (await value("#field", "value")) === "t");
-    expect(await data("body", "keys")).toBe("t");
-    expect(await dark()).toBe(false);
-  }, 30000);
+    assert.equal(await data("body", "keys"), "t");
+    assert.equal(await dark(), false);
+  });
 
   test("a field in a frame takes t while the frame has focus, and t switches the theme once the focus leaves", async () => {
     await show(fixture("framed.html"), PANE);
@@ -440,23 +446,23 @@ describe.skipIf(!exe)("html page", () => {
 
     send(sgr(PRESS, center) + sgr(PRESS, center, "m") + "t");
     await until(async () => (await frame.$eval("#field", (el) => (el as HTMLInputElement).value)) === "t");
-    expect(await dark()).toBe(false);
+    assert.equal(await dark(), false);
 
     send(sgr(PRESS, outside) + sgr(PRESS, outside, "m") + "t");
     await until(dark);
     send("t");
     await until(async () => !(await dark()));
-    expect(await frame.$eval("#field", (el) => (el as HTMLInputElement).value)).toBe("t");
-  }, 30000);
+    assert.equal(await frame.$eval("#field", (el) => (el as HTMLInputElement).value), "t");
+  });
 
   describe("on save", () => {
     let dir: string;
 
-    beforeAll(() => {
+    before(() => {
       dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-reload-")));
     });
 
-    afterAll(() => {
+    after(() => {
       rmSync(dir, { recursive: true, force: true });
     });
 
@@ -485,58 +491,58 @@ describe.skipIf(!exe)("html page", () => {
     const topLeft = (png: string) => colorAt(browserPage, png, 10, 10);
     const filled = (c: Rgb) =>
       `<!doctype html><link rel="stylesheet" href="style.css"><body style="margin: 0; background: rgb(${c.join()})"></body>`;
-    const before: Rgb = [47, 129, 247];
-    const after: Rgb = [255, 211, 61];
+    const OLD: Rgb = [47, 129, 247];
+    const NEW: Rgb = [255, 211, 61];
 
     test("rewriting the file brings a frame of its new content, for an HTML page and an SVG", async () => {
       for (const [name, write] of [
         ["out.html", filled],
         ["out.svg", (c: Rgb) => svg(c.join())],
       ] as const) {
-        const file = await openWatched(name, write(before));
+        const file = await openWatched(name, write(OLD));
         try {
-          await until(async () => near(await topLeft(seen.frames.at(-1)!), before));
-          writeFileSync(file.path, write(after));
-          await until(async () => near(await topLeft(seen.frames.at(-1)!), after));
+          await until(async () => near(await topLeft(seen.frames.at(-1)!), OLD));
+          writeFileSync(file.path, write(NEW));
+          await until(async () => near(await topLeft(seen.frames.at(-1)!), NEW));
         } finally {
           await file.close();
         }
       }
-    }, 30000);
+    });
 
     test("a stylesheet the page loads is not watched, only the file itself", async () => {
-      const file = await openWatched("solo.html", filled(before));
+      const file = await openWatched("solo.html", filled(OLD));
       const quiet = () => sleep(300);
       try {
         writeFileSync(join(dir, "style.css"), "p { color: red }");
-        writeFileSync(file.path, filled(after));
-        await until(async () => near(await topLeft(seen.frames.at(-1)!), after));
+        writeFileSync(file.path, filled(NEW));
+        await until(async () => near(await topLeft(seen.frames.at(-1)!), NEW));
         await quiet();
         const visits = seen.visited.length;
         writeFileSync(join(dir, "style.css"), "p { color: blue }");
         await quiet();
-        expect(seen.visited).toHaveLength(visits);
+        assert.equal(seen.visited.length, visits);
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     test("a page switched to dark stays dark when a save reloads it", async () => {
       const themed = (c: Rgb) =>
         `<!doctype html><style>body { margin: 0 } @media (prefers-color-scheme: dark) { body { background: rgb(${DARK.join()}) } }</style><div style="height: 100px; background: rgb(${c.join()})"></div>`;
-      const file = await openWatched("themed.html", themed(before));
+      const file = await openWatched("themed.html", themed(OLD));
       try {
         const send = await terminal();
         send("t");
         await until(async () => near(await background(seen.frames.at(-1)!), DARK));
-        writeFileSync(file.path, themed(after));
-        await until(async () => near(await topLeft(seen.frames.at(-1)!), after));
+        writeFileSync(file.path, themed(NEW));
+        await until(async () => near(await topLeft(seen.frames.at(-1)!), NEW));
         await until(async () => near(await background(seen.frames.at(-1)!), DARK));
         await until(() => dark().catch(() => false));
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     const scrolled = () => browserPage.evaluate(() => scrollY).catch(() => null);
     const showsBand = (red: number, band: number) => until(async () => near(await topLeft(seen.frames.at(-1)!), bandColor(red, band)));
@@ -561,23 +567,26 @@ describe.skipIf(!exe)("html page", () => {
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
-    test.each([
+    const latecomers: [string, (red: number) => string][] = [
       ["adds its content two animation frames in", bandsAddedBy("(f) => requestAnimationFrame(() => requestAnimationFrame(f))")],
       ["adds its content 300ms after it loads", bandsAddedBy('(f) => addEventListener("load", () => setTimeout(f, 300))')],
       ["restores its scroll position itself", (red: number) => bands(red, 40, '<script>history.scrollRestoration = "manual"</script>')],
-    ] as const)("a page that %s comes back where it was scrolled", async (_, write) => {
-      const file = await openWatched("late.html", write(0));
-      try {
-        await scrollToBand(0, 10);
-        writeFileSync(file.path, write(240));
-        await showsBand(240, 10);
-        await until(async () => (await scrolled()) === 10 * BAND_CSS_PX);
-      } finally {
-        await file.close();
-      }
-    }, 30000);
+    ];
+    for (const [habit, write] of latecomers) {
+      test(`a page that ${habit} comes back where it was scrolled`, async () => {
+        const file = await openWatched("late.html", write(0));
+        try {
+          await scrollToBand(0, 10);
+          writeFileSync(file.path, write(240));
+          await showsBand(240, 10);
+          await until(async () => (await scrolled()) === 10 * BAND_CSS_PX);
+        } finally {
+          await file.close();
+        }
+      });
+    }
 
     test("a page that scrolls smoothly is put back where it was at once, not scrolled there", async () => {
       const write = bandsAddedBy("(f) => requestAnimationFrame(() => requestAnimationFrame(f))", "<style>html { scroll-behavior: smooth }</style>");
@@ -592,11 +601,11 @@ describe.skipIf(!exe)("html page", () => {
           const color = await topLeft(png);
           if (color && Math.abs(color[0] - 240) <= 2) shown.push(Math.round(color[1] / 5));
         }
-        expect(shown.filter((band) => band !== 0 && band !== 10)).toEqual([]);
+        assert.deepEqual(shown.filter((band) => band !== 0 && band !== 10), []);
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     test("a save that removes the file before writing it again comes back where it was scrolled", async () => {
       const file = await openWatched("replaced.html", bands(0));
@@ -610,7 +619,7 @@ describe.skipIf(!exe)("html page", () => {
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     test("once the reader scrolls, a save keeps the page where the reader left it", async () => {
       const file = await openWatched("moved.html", bands(0));
@@ -626,7 +635,7 @@ describe.skipIf(!exe)("html page", () => {
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     test("a page that got shorter is shown at its end, and left to itself once its height settles", async () => {
       const file = await openWatched("shorter.html", bands(0));
@@ -642,7 +651,7 @@ describe.skipIf(!exe)("html page", () => {
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     test("a reader's scroll while the page waits for its content keeps it from coming back", async () => {
       const write = bandsAddedBy('(f) => addEventListener("load", () => setTimeout(f, 1000))');
@@ -654,11 +663,11 @@ describe.skipIf(!exe)("html page", () => {
         page.mouse({ type: "mouseWheel", x: 100, y: 100, deltaX: 0, deltaY: -BAND_CSS_PX });
         await showsBand(80, 0);
         await sleep(300);
-        expect(await scrolled()).toBe(0);
+        assert.equal(await scrolled(), 0);
       } finally {
         await file.close();
       }
-    }, 30000);
+    });
 
     // Chrome refused about half the reloads sent 2-5ms after another (macOS, Chrome 158).
     test("a reload refused while the page changes over to the next document is sent again", async () => {
@@ -668,16 +677,16 @@ describe.skipIf(!exe)("html page", () => {
         await sleep(1 + (i % 6));
         await page.reload();
       }
-      expect(browserPage.url()).toBe(fixture("page.html"));
-    }, 30000);
+      assert.equal(browserPage.url(), fixture("page.html"));
+    });
   });
 
   test("closing Chrome deletes its temporary profile once Chrome has exited", async () => {
     const process = browserPage.browser().process()!;
     const profile = process.spawnargs.find((a) => a.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
-    expect(existsSync(profile)).toBe(true);
+    assert.equal(existsSync(profile), true);
     await chrome.close();
-    expect(process.exitCode !== null || process.signalCode !== null).toBe(true);
-    expect(existsSync(profile)).toBe(false);
-  }, 30000);
+    assert.equal(process.exitCode !== null || process.signalCode !== null, true);
+    assert.equal(existsSync(profile), false);
+  });
 });

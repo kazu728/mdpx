@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import markdownItKatex from "@vscode/markdown-it-katex";
 import katex from "katex";
 import markdownit, { type MarkdownIt, type Token } from "markdown-it";
 import { githubAlerts } from "./alerts.ts";
@@ -13,12 +13,6 @@ import {
   type BundledLanguage,
   type Highlighter,
 } from "shiki";
-
-const require = createRequire(import.meta.url);
-
-const markdownItKatex: (md: MarkdownIt, options: { katex: typeof katex; strict: boolean }) => void = require(
-  "@vscode/markdown-it-katex",
-).default;
 
 /** Code is rendered for one theme, so the theme stays out of the key and a switch changes the keys only of blocks it changes. */
 export interface Block {
@@ -75,7 +69,7 @@ function createMarkdown(highlighter: Highlighter, theme: Theme): MarkdownIt {
   md.linkify.set({ urlAuth: true });
   md.use(taskLists);
   md.use(githubAlerts);
-  md.use(markdownItKatex, { katex, strict: false });
+  md.use(markdownItKatex.default, { katex, strict: false });
 
   const escape = md.utils.escapeHtml;
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {

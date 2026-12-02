@@ -1,34 +1,24 @@
-import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import assert from "node:assert/strict";
+import { afterEach, describe, mock, test } from "node:test";
 import { markdownControls } from "./html/markdown.ts";
 import { deleteAll } from "./kitty.ts";
-import { sanitizeTerminalBlock, Term, type Input, type Key } from "./term.ts";
+import { sanitizeTerminalBlock, Term, type Controls, type Input, type Key } from "./term.ts";
+import { FakeTerminal } from "./test-terminal.ts";
 
 const ESC = "\x1b";
 
 describe("Term", () => {
-  let written: string[];
-
-  beforeEach(() => {
-    written = [];
-    spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      written.push(String(chunk));
-      return true;
-    });
-    Object.defineProperty(process.stdin, "setRawMode", { value: () => process.stdin, configurable: true });
-  });
-
   afterEach(() => {
-    jest.useRealTimers();
-    jest.restoreAllMocks();
-    Reflect.deleteProperty(process.stdin, "setRawMode");
+    mock.timers.reset();
   });
 
-  function terminal(): { term: Term; keys: Key[]; input(s: string): void } {
-    const term = new Term(markdownControls);
+  function terminal(controls: Controls = markdownControls) {
+    const fake = new FakeTerminal();
+    const term = new Term(controls, fake.stdin, fake.stdout);
+    term.enableInput();
     const keys: Key[] = [];
     term.onKey((k) => keys.push(k));
-    const feed = (term as unknown as { feed(b: Buffer): void }).feed.bind(term);
-    return { term, keys, input: (s) => feed(Buffer.from(s, "latin1")) };
+    return { term, keys, written: fake.written, input: (bytes: string | Buffer) => fake.type(bytes) };
   }
 
   const sequence = (final: string): Key => ({ type: "input", input: { type: "sequence", params: "", final } });
@@ -57,35 +47,34 @@ describe("Term", () => {
       const t = terminal();
       for (const [input, key] of BINDINGS) {
         t.input(input);
-        expect(t.keys.at(-1)).toEqual(key);
+        assert.deepEqual(t.keys.at(-1), key);
       }
-      expect(t.keys).toHaveLength(BINDINGS.length);
+      assert.equal(t.keys.length, BINDINGS.length);
     });
 
     test("keys arriving together in one read are all handled in order", () => {
       const t = terminal();
       t.input(`t ${ESC}[A${ESC}OB`);
-      expect(t.keys).toEqual([{ type: "theme" }, halfpage(1), sequence("A"), sequence("B")]);
+      assert.deepEqual(t.keys, [{ type: "theme" }, halfpage(1), sequence("A"), sequence("B")]);
     });
 
     test("a sequence split across reads is reassembled", () => {
       const t = terminal();
       for (const chunk of [ESC, "[", "B"]) t.input(chunk);
-      expect(t.keys).toEqual([sequence("B")]);
+      assert.deepEqual(t.keys, [sequence("B")]);
     });
 
     test("characters are read whole, also when their bytes arrive in separate reads", () => {
       const inputs: Input[] = [];
-      const term = new Term({
+      const t = terminal({
         modes: [],
         keymap: (input) => {
           inputs.push(input);
           return null;
         },
       });
-      const feed = (term as unknown as { feed(b: Buffer): void }).feed.bind(term);
-      for (const byte of Buffer.from(`é${ESC}[Aあ😀`)) feed(Buffer.of(byte));
-      expect(inputs).toEqual([
+      for (const byte of Buffer.from(`é${ESC}[Aあ😀`)) t.input(Buffer.of(byte));
+      assert.deepEqual(inputs, [
         { type: "char", char: "é" },
         { type: "sequence", params: "", final: "A" },
         { type: "char", char: "あ" },
@@ -96,38 +85,38 @@ describe("Term", () => {
     test("a lone ESC does not swallow the next key", () => {
       const t = terminal();
       t.input(`${ESC} `);
-      expect(t.keys).toEqual([halfpage(1)]);
+      assert.deepEqual(t.keys, [halfpage(1)]);
     });
 
     test("Ctrl-C inside a malformed CSI still quits", () => {
       const t = terminal();
       t.input(`${ESC}[3\x03`);
-      expect(t.keys.at(-1)).toEqual(QUIT);
+      assert.deepEqual(t.keys.at(-1), QUIT);
     });
 
     test("terminal replies and string payloads never fire keys", () => {
       const t = terminal();
       t.input(`${ESC}_Gi=31;quit-gG${ESC}\\${ESC}]0;gG\x07${ESC}[6;31;14t${ESC}[?62;cq`);
-      expect(t.keys).toEqual([QUIT]);
+      assert.deepEqual(t.keys, [QUIT]);
       t.input(`${ESC}Pq${ESC}\\${ESC}[6;31;14tq`);
-      expect(t.keys).toEqual([QUIT, QUIT]);
+      assert.deepEqual(t.keys, [QUIT, QUIT]);
     });
 
     test("an unterminated sequence is dropped once it grows too long or goes quiet", () => {
-      jest.useFakeTimers();
+      mock.timers.enable({ apis: ["setTimeout"] });
       const long = terminal();
       long.input(`${ESC}_Gstuck`);
       long.input("x".repeat(300));
       long.input("q");
-      expect(long.keys).toEqual([QUIT]);
+      assert.deepEqual(long.keys, [QUIT]);
 
       const quiet = terminal();
       quiet.input(`${ESC}_Gstuck`);
       quiet.input("q");
-      expect(quiet.keys).toEqual([]);
-      jest.advanceTimersByTime(200);
+      assert.deepEqual(quiet.keys, []);
+      mock.timers.tick(200);
       quiet.input("q");
-      expect(quiet.keys).toEqual([QUIT]);
+      assert.deepEqual(quiet.keys, [QUIT]);
     });
   });
 
@@ -136,13 +125,13 @@ describe("Term", () => {
       const reply = (seq: string) => {
         const t = terminal();
         const size = t.term.queryCellSize(1000);
+        assert.deepEqual(t.written, [`${ESC}[16t`]);
         t.input(seq);
         return size;
       };
-      expect(await reply(`${ESC}[6;31;14t`)).toEqual({ cellHpx: 31, cellWpx: 14 });
-      expect(written.at(-1)).toBe(`${ESC}[16t`);
-      expect(await reply(`${ESC}[6;20;0.4t`)).toBeNull();
-      expect(await reply(`${ESC}[6;20.5;10t`)).toBeNull();
+      assert.deepEqual(await reply(`${ESC}[6;31;14t`), { cellHpx: 31, cellWpx: 14 });
+      assert.equal(await reply(`${ESC}[6;20;0.4t`), null);
+      assert.equal(await reply(`${ESC}[6;20.5;10t`), null);
     });
   });
 
@@ -151,33 +140,33 @@ describe("Term", () => {
       const probe = (seq: string | null) => {
         const t = terminal();
         const supported = t.term.queryKittyGraphics(seq === null ? 20 : 1000);
+        assert.match(t.written.join(""), /^\x1b_G[^;]*\ba=q\b[^;]*;[^\x1b]*\x1b\\\x1b\[c$/);
         if (seq !== null) t.input(seq);
         return supported;
       };
-      expect(await probe(`${ESC}_Gi=31;OK${ESC}\\${ESC}[?62;c`)).toBe(true);
-      expect(written.at(-1)).toMatch(/^\x1b_G[^;]*\ba=q\b[^;]*;[^\x1b]*\x1b\\\x1b\[c$/);
-      expect(await probe(`${ESC}[?62;c`)).toBe(false);
-      expect(await probe(null)).toBe(false);
+      assert.equal(await probe(`${ESC}_Gi=31;OK${ESC}\\${ESC}[?62;c`), true);
+      assert.equal(await probe(`${ESC}[?62;c`), false);
+      assert.equal(await probe(null), false);
     });
   });
 
   describe("alternate screen", () => {
     test("enters with mouse reports in pixels and a full clear, and restore undoes it", () => {
-      const term = new Term(markdownControls);
+      const { term, written } = terminal();
       term.restore();
-      expect(written).toEqual([]);
+      assert.deepEqual(written, []);
       term.enterAltScreen();
-      expect(written.join("")).toBe(`${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[?1016h${ESC}[?25l${ESC}[2J`);
+      assert.equal(written.join(""), `${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[?1016h${ESC}[?25l${ESC}[2J`);
       written.length = 0;
       term.restore();
-      expect(written.join("")).toBe(`${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
+      assert.equal(written.join(""), `${deleteAll()}${ESC}[?25h${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l${ESC}[?1049l`);
     });
   });
 
   describe("sanitizeTerminalBlock", () => {
     test("keeps newlines and tabs but neutralizes other control characters", () => {
-      expect(sanitizeTerminalBlock(`Error: ${ESC}[31mx\n  at f\t(a.ts)\r`)).toBe("Error: ?[31mx\n  at f\t(a.ts)?");
-      expect(sanitizeTerminalBlock("café❤️.md")).toBe("café❤️.md");
+      assert.equal(sanitizeTerminalBlock(`Error: ${ESC}[31mx\n  at f\t(a.ts)\r`), "Error: ?[31mx\n  at f\t(a.ts)?");
+      assert.equal(sanitizeTerminalBlock("café❤️.md"), "café❤️.md");
     });
   });
 });

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { Page as BrowserPage } from "puppeteer-core";
+import { assetUrl } from "../assets.ts";
 import { documentBaseUrl, renderDocument, type Block } from "../markdown.ts";
 import type { Controls, Input, Key, ScrollDelta } from "../term.ts";
 import { PAGE_BACKGROUND, type Theme } from "../theme.ts";
@@ -21,8 +21,6 @@ import {
 import type { FrameGeometry } from "./geometry.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
 import { filePath, HtmlPage } from "./page.ts";
-
-const require = createRequire(import.meta.url);
 
 const READY_TIMEOUT_MS = 15000;
 const READY_POLL_MS = 20;
@@ -251,23 +249,6 @@ const RUNTIME = String.raw`
 })
 `;
 
-interface Assets {
-  githubMarkdownCss: Record<Theme, string>;
-  katexCss: string;
-  mermaidJs: string;
-}
-
-function resolveAssets(): Assets {
-  return {
-    githubMarkdownCss: {
-      light: require.resolve("github-markdown-css/github-markdown-light.css"),
-      dark: require.resolve("github-markdown-css/github-markdown-dark.css"),
-    },
-    katexCss: require.resolve("katex/dist/katex.min.css"),
-    mermaidJs: require.resolve("mermaid/dist/mermaid.min.js"),
-  };
-}
-
 function contentSecurityPolicy(nonce: string): string {
   return [
     "default-src 'none'",
@@ -280,10 +261,9 @@ function contentSecurityPolicy(nonce: string): string {
   ].join("; ");
 }
 
-function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
-  const href = (p: string) => pathToFileURL(p).href;
+function shellHtml(mdDir: string, nonce: string): string {
   const config = {
-    mermaidJs: href(assets.mermaidJs),
+    mermaidJs: assetUrl("mermaid.min.js"),
     nonce,
     background: PAGE_BACKGROUND,
     followingBinding: FOLLOWING_BINDING,
@@ -295,9 +275,9 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(nonce)}">
 <base href="${documentBaseUrl(mdDir).href}">
-<link id="mdpx-light" rel="stylesheet" href="${href(assets.githubMarkdownCss.light)}">
-<link id="mdpx-dark" rel="stylesheet" href="${href(assets.githubMarkdownCss.dark)}" media="not all">
-<link rel="stylesheet" href="${href(assets.katexCss)}">
+<link id="mdpx-light" rel="stylesheet" href="${assetUrl("github-markdown-light.css")}">
+<link id="mdpx-dark" rel="stylesheet" href="${assetUrl("github-markdown-dark.css")}" media="not all">
+<link rel="stylesheet" href="${assetUrl("katex.min.css")}">
 <style>
   html, body { margin: 0; padding: 0; }
   html { background: ${PAGE_BACKGROUND.light}; }
@@ -319,7 +299,7 @@ function shellHtml(mdDir: string, assets: Assets, nonce: string): string {
 
 /** The page that shows the Markdown in `mdDir`, written to `shellPath`. */
 export async function writeShell(shellPath: string, mdDir: string): Promise<void> {
-  await writeFile(shellPath, shellHtml(mdDir, resolveAssets(), randomUUID()));
+  await writeFile(shellPath, shellHtml(mdDir, randomUUID()));
 }
 
 function linkName(url: string, mdDir: string): string {
@@ -336,14 +316,18 @@ async function untilReady(page: BrowserPage): Promise<void> {
 }
 
 export class MarkdownPage implements ScreencastPage {
+  private readonly page: HtmlPage;
+  private readonly browserPage: BrowserPage;
+  private readonly mdPath: string;
+  private theme: Theme;
   private syncing: Promise<void> = Promise.resolve();
 
-  private constructor(
-    private readonly page: HtmlPage,
-    private readonly browserPage: BrowserPage,
-    private readonly mdPath: string,
-    private theme: Theme,
-  ) {}
+  private constructor(page: HtmlPage, browserPage: BrowserPage, mdPath: string, theme: Theme) {
+    this.page = page;
+    this.browserPage = browserPage;
+    this.mdPath = mdPath;
+    this.theme = theme;
+  }
 
   /** `browserPage` is a new page of a Chrome launched for HtmlPage. */
   static async open(

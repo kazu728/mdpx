@@ -155,16 +155,22 @@ function restoreScroll(path: string, x: number, y: number, quietMs: number): voi
 }
 
 export class HtmlPage {
+  private readonly page: BrowserPage;
+  private readonly session: CDPSession;
+  private geometry: FrameGeometry;
   private document = "";
   private kept: { path: string; script: Promise<string | null> } | null = null;
   private readonly screencast: Screencast;
 
   private constructor(
-    private readonly page: BrowserPage,
-    private readonly session: CDPSession,
-    private geometry: FrameGeometry,
+    page: BrowserPage,
+    session: CDPSession,
+    geometry: FrameGeometry,
     frame: (pngBase64: string) => Promise<void>,
   ) {
+    this.page = page;
+    this.session = session;
+    this.geometry = geometry;
     this.screencast = new Screencast(session, {
       frame,
       fits: (png) => pngFits(png, this.geometry),

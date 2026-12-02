@@ -30,6 +30,20 @@ export interface Controls {
   keymap: Keymap;
 }
 
+export interface TermInput {
+  setRawMode(on: boolean): unknown;
+  resume(): unknown;
+  pause(): unknown;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+}
+
+export interface TermOutput {
+  readonly columns: number;
+  readonly rows: number;
+  write(data: string, written?: () => void): unknown;
+  on(event: "resize", listener: () => void): unknown;
+}
+
 const MAX_CELL_PX = 1000;
 
 const GFX_PROBE_ID = 31;
@@ -102,6 +116,9 @@ export function statusLine(left: string, right: string, cols: number): string {
 }
 
 export class Term {
+  private readonly controls: Controls;
+  private readonly stdin: TermInput;
+  private readonly stdout: TermOutput;
   private alt = false;
   private buffer = Buffer.alloc(0);
   private readonly decoder = new TextDecoder();
@@ -112,25 +129,29 @@ export class Term {
   private kittyGraphicsReplyHandler: (() => void) | null = null;
   private primaryDaReplyHandler: (() => void) | null = null;
 
-  constructor(private readonly controls: Controls) {}
+  constructor(controls: Controls, stdin: TermInput, stdout: TermOutput) {
+    this.controls = controls;
+    this.stdin = stdin;
+    this.stdout = stdout;
+  }
 
   size(): ScreenSize {
-    return { cols: process.stdout.columns, rows: process.stdout.rows };
+    return { cols: this.stdout.columns, rows: this.stdout.rows };
   }
 
   write(data: string): void {
-    process.stdout.write(data);
+    this.stdout.write(data);
   }
 
   writeAndWait(data: string): Promise<void> {
-    return new Promise((resolve) => process.stdout.write(data, () => resolve()));
+    return new Promise((resolve) => this.stdout.write(data, () => resolve()));
   }
 
   enableInput(): void {
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
-    process.stdin.on("data", (chunk: Buffer) => this.feed(chunk));
-    process.stdout.on("resize", () => this.resizeHandler?.());
+    this.stdin.setRawMode(true);
+    this.stdin.resume();
+    this.stdin.on("data", (chunk: Buffer) => this.feed(chunk));
+    this.stdout.on("resize", () => this.resizeHandler?.());
   }
 
   onKey(cb: (k: Key) => void): void {
@@ -277,7 +298,7 @@ export class Term {
   restore(): void {
     const modes = this.controls.modes.toReversed().map(resetMode).join("");
     if (this.alt) this.write(deleteAll() + SHOW_CURSOR + modes + ALT_EXIT);
-    process.stdin.setRawMode(false);
-    process.stdin.pause();
+    this.stdin.setRawMode(false);
+    this.stdin.pause();
   }
 }

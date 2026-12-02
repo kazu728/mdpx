@@ -15,7 +15,7 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.bun ];
+          packages = [ pkgs.nodejs_26 ];
         };
       });
     };

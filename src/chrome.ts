@@ -55,9 +55,12 @@ export interface LaunchOptions {
 }
 
 export class Chrome {
+  readonly executablePath: string;
   private browser: Browser | null = null;
 
-  constructor(readonly executablePath: string) {}
+  constructor(executablePath: string) {
+    this.executablePath = executablePath;
+  }
 
   async launch(options: LaunchOptions = {}): Promise<Page> {
     // No --allow-file-access-from-files: body scripts could read local files over XHR.
