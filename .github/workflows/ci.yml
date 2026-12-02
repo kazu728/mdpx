@@ -26,3 +26,5 @@ jobs:
           npm install "$RUNNER_TEMP"/mdpx-cli-*.tgz
           [ "$(ls node_modules)" = "mdpx-cli" ]
           node_modules/.bin/mdpx 2>&1 | grep -q "usage: mdpx"
+          echo "MDPX_ENTRY=$PWD/node_modules/mdpx-cli/dist/main.js" >> "$GITHUB_ENV"
+      - run: npm run test:end-to-end

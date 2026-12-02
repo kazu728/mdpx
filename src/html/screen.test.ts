@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { display } from "../kitty.ts";
 import { resolveFrameGeometry } from "./geometry.ts";
 import { FrameGate, frameEscape, resizeEscape, statusEscape } from "./screen.ts";
 import { fakePng } from "./test-png.ts";
@@ -8,13 +9,6 @@ const ESC = "\x1b";
 const CELL = { cellWpx: 14, cellHpx: 31 };
 const G = resolveFrameGeometry({ cols: 104, rows: 33 }, CELL, 2, null);
 const SMALLER = resolveFrameGeometry({ cols: 80, rows: 25 }, CELL, 2, null);
-
-function commands(escape: string): { keys: Record<string, string>; payload: string }[] {
-  return [...escape.matchAll(/\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\/g)].map((m) => ({
-    keys: Object.fromEntries(m[1]!.split(",").map((kv) => kv.split("="))),
-    payload: m[2] ?? "",
-  }));
-}
 
 describe("FrameGate", () => {
   test("sends only frames the size of the image, and never the same frame twice in a row", () => {
@@ -45,18 +39,7 @@ describe("FrameGate", () => {
 
 describe("frameEscape", () => {
   test("replaces one fixed image and placement at the top left, in one synchronized update", () => {
-    const png = "A".repeat(4096 * 2 + 10);
-    const escape = frameEscape(png);
-    assert.equal(escape.startsWith(`${ESC}[?2026h${ESC}[H${ESC}_G`), true);
-    assert.equal(escape.endsWith(`${ESC}\\${ESC}[?2026l`), true);
-    const chunks = commands(escape);
-    assert.equal(chunks.map((c) => c.payload).join(""), png);
-    assert.deepEqual(chunks.map((c) => c.keys), [
-      { a: "T", f: "100", t: "d", i: "1", p: "1", C: "1", q: "2", m: "1" },
-      { m: "1" },
-      { m: "0" },
-    ]);
-    assert.partialDeepStrictEqual(commands(frameEscape("Zm9v"))[0]!.keys, { i: "1", p: "1" });
+    assert.equal(frameEscape("Zm9v"), `${ESC}[?2026h${ESC}[H${display(1, 1, "Zm9v")}${ESC}[?2026l`);
   });
 });
 

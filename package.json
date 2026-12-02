@@ -33,6 +33,7 @@
     "build": "node scripts/build.mjs",
     "test": "node --test 'src/**/*.test.ts'",
     "test:integration": "node --test --test-concurrency=1 --test-force-exit --test-timeout=60000 'integration/**/*.test.ts'",
+    "test:end-to-end": "node --test --test-force-exit --test-timeout=60000 integration/end-to-end.test.ts",
     "typecheck": "tsc",
     "prepublishOnly": "npm run build"
   },
