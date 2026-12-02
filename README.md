@@ -46,7 +46,7 @@ mdpx <file.svg>
 
 | Key | Action |
 | --- | --- |
-| `t` | toggle theme (`prefers-color-scheme`); typed into the page instead while a text field has focus |
+| `t` | toggle theme (`prefers-color-scheme`); typed into the page instead while a text field or a frame of another site has focus |
 | `Ctrl-C` | quit |
 
 An HTML page (`.html`, `.htm`) or an SVG opens in Chrome as it is and fills the pane,
