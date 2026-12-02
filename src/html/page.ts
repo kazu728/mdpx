@@ -2,12 +2,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { CDPSession, Dialog, Frame, Page as BrowserPage, Protocol } from "puppeteer-core";
 import type { LaunchOptions } from "../chrome.ts";
 import type { Theme } from "../theme.ts";
-import type { FrameGeometry } from "./geometry.ts";
+import { pngFits, type FrameGeometry } from "./geometry.ts";
+import { retryThroughHandover } from "./handover.ts";
 import type { KeyEvent, MouseEvent } from "./input.ts";
+import { Screencast } from "./screencast.ts";
 
-const SCREENCAST = { format: "png" } as const;
-const RETRY_MS = 10;
-const RETRY_MAX_MS = 1000;
 const RESTORE_WORLD = "mdpx";
 const RESTORE_QUIET_MS = 3000;
 const FOCUS_ANSWER_MS = 200;
@@ -43,6 +42,7 @@ async function guardNavigation(
   page: BrowserPage,
   session: CDPSession,
   blocked: (url: string) => void,
+  closed: () => void,
 ): Promise<void> {
   const browser = await page.browser().target().createCDPSession();
   const { targetInfo } = await session.send("Target.getTargetInfo");
@@ -63,7 +63,7 @@ async function guardNavigation(
   browser.on("Target.targetCreated", ({ targetInfo: opened }) => {
     if (opened.openerId !== targetInfo.targetId) return;
     popups.add(opened.targetId);
-    closePopup(browser, opened.targetId).catch(() => {});
+    closePopup(browser, opened.targetId).catch(() => {}).then(closed);
   });
 
   session.on("Page.windowOpen", ({ url }) => {
@@ -135,11 +135,20 @@ function restoreScroll(path: string, x: number, y: number, quietMs: number): voi
 export class HtmlPage {
   private document = "";
   private kept: { path: string; script: Promise<string | null> } | null = null;
+  private readonly screencast: Screencast;
 
   private constructor(
     private readonly page: BrowserPage,
     private readonly session: CDPSession,
-  ) {}
+    private geometry: FrameGeometry,
+    frame: (pngBase64: string) => Promise<void>,
+  ) {
+    this.screencast = new Screencast(session, {
+      frame,
+      fits: (png) => pngFits(png, this.geometry),
+      stalled: () => void this.refresh().catch(() => {}),
+    });
+  }
 
   static async open(
     page: BrowserPage,
@@ -149,11 +158,7 @@ export class HtmlPage {
     events: PageEvents,
   ): Promise<HtmlPage> {
     const session = await page.createCDPSession();
-    const html = new HtmlPage(page, session);
-    session.on("Page.screencastFrame", ({ data, sessionId }) => {
-      const ack = () => void session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-      events.frame(data).then(ack, ack);
-    });
+    const html = new HtmlPage(page, session, geometry, (png) => events.frame(png));
     session.on("Page.frameNavigated", ({ frame }) => {
       if (frame.parentId) return;
       html.document = frame.unreachableUrl ?? frame.url;
@@ -161,24 +166,25 @@ export class HtmlPage {
     });
     page.on("dialog", (dialog) => closeDialog(dialog, events));
     await session.send("Page.enable");
-    await guardNavigation(page, session, (url) => events.blocked(url));
-    await html.setViewport(geometry);
-    await html.setTheme(theme);
+    // Once a new window has been opened, Chrome sends frames of the headless window's own size
+    // instead of the viewport's, until the viewport is set again.
+    await guardNavigation(page, session, (url) => events.blocked(url), () => void html.refresh().catch(() => {}));
+    await html.setViewport();
+    await html.emulateTheme(theme);
     const { errorText } = await session.send("Page.navigate", { url });
     if (errorText) throw new Error(errorText);
-    await html.startScreencast();
+    await html.screencast.start();
     return html;
   }
 
-  /** The screencast is restarted because it does not reliably send a frame for a new viewport. */
   async resize(geometry: FrameGeometry): Promise<void> {
-    await this.session.send("Page.stopScreencast");
-    await this.setViewport(geometry);
-    await this.startScreencast();
+    this.geometry = geometry;
+    await this.refresh();
   }
 
   async setTheme(theme: Theme): Promise<void> {
-    await this.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: theme }]);
+    await this.emulateTheme(theme);
+    this.screencast.expectFrame();
   }
 
   async takesText(): Promise<boolean> {
@@ -190,11 +196,13 @@ export class HtmlPage {
   async mouse(event: MouseEvent): Promise<void> {
     if (event.type === "mousePressed" || event.type === "mouseWheel") this.forgetScroll();
     await this.session.send("Input.dispatchMouseEvent", event).catch(() => {});
+    if (event.type !== "mouseMoved") this.screencast.expectFrame();
   }
 
   async key(event: KeyEvent): Promise<void> {
     if (event.type !== "keyUp") this.forgetScroll();
     await this.session.send("Input.dispatchKeyEvent", event).catch(() => {});
+    this.screencast.expectFrame();
   }
 
   /** The position is read once and kept until the reader moves the page: a page still coming back would read short of it. */
@@ -203,19 +211,26 @@ export class HtmlPage {
     let kept = this.kept;
     if (kept?.path !== path) {
       this.forgetScroll();
-      kept = this.kept = { path, script: this.retryThroughHandover(() => this.keepScroll(path)) };
+      kept = this.kept = { path, script: retryThroughHandover(this.session, () => this.keepScroll(path)) };
     }
     await kept.script;
-    await this.retryThroughHandover(() => this.session.send("Page.reload"));
+    await retryThroughHandover(this.session, () => this.session.send("Page.reload"));
+    this.screencast.expectFrame();
   }
 
-  private async setViewport(geometry: FrameGeometry): Promise<void> {
+  /** The screencast is restarted because it does not reliably send a frame for a new viewport. */
+  private refresh(): Promise<void> {
+    return this.screencast.restart(() => this.setViewport());
+  }
+
+  private async setViewport(): Promise<void> {
+    const { widthCss, heightCss } = this.geometry;
     // 0 keeps the scale Chrome was launched with.
-    await this.page.setViewport({ width: geometry.widthCss, height: geometry.heightCss, deviceScaleFactor: 0 });
+    await this.page.setViewport({ width: widthCss, height: heightCss, deviceScaleFactor: 0 });
   }
 
-  private async startScreencast(): Promise<void> {
-    await this.retryThroughHandover(() => this.session.send("Page.startScreencast", SCREENCAST));
+  private async emulateTheme(theme: Theme): Promise<void> {
+    await this.page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: theme }]);
   }
 
   private async keepScroll(path: string): Promise<string> {
@@ -232,21 +247,5 @@ export class HtmlPage {
     void script?.then((identifier) => {
       if (identifier !== null) this.session.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }).catch(() => {});
     });
-  }
-
-  /**
-   * Chrome refuses some commands while a navigation hands the page over to the next document, and
-   * nothing marks the end of that: Page.frameNavigated can arrive first. So the command is tried
-   * again until Chrome takes it or the page is gone.
-   */
-  private async retryThroughHandover<T>(send: () => Promise<T>): Promise<T | null> {
-    for (let wait = RETRY_MS; !this.session.detached; wait = Math.min(2 * wait, RETRY_MAX_MS)) {
-      try {
-        return await send();
-      } catch {
-        await sleep(wait);
-      }
-    }
-    return null;
   }
 }
