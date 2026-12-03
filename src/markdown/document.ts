@@ -14,7 +14,7 @@ export interface MarkdownDocument {
 
 declare global {
   interface Window {
-    __mdpxDocument?: MarkdownDocument;
+    __pagecatDocument?: MarkdownDocument;
   }
 }
 
@@ -150,7 +150,7 @@ export function startDocument(config: DocumentConfig): void {
   let images: { element: Element; url: URL }[] = [];
   const keys = new WeakMap<Node, string>();
 
-  // The math and the code are styled by mdpx itself.
+  // The math and the code are styled by pagecat itself.
   const STYLED = ".katex, .shiki";
 
   function dropStyles(content: DocumentFragment): void {
@@ -222,11 +222,11 @@ export function startDocument(config: DocumentConfig): void {
 
   function markChanged(node: Node): void {
     if (!(node instanceof Element)) return;
-    node.classList.add("mdpx-changed");
-    setTimeout(() => node.classList.remove("mdpx-changed"), config.markMs);
+    node.classList.add("pagecat-changed");
+    setTimeout(() => node.classList.remove("pagecat-changed"), config.markMs);
   }
 
-  window.__mdpxDocument = {
+  window.__pagecatDocument = {
     prepare(html) {
       template.innerHTML = html;
       dropStyles(template.content);
@@ -240,7 +240,7 @@ export function startDocument(config: DocumentConfig): void {
       // A document reuses an image it has loaded by URL, so the URL carries the version of the file:
       // a file changed on disk is loaded anew, and an unchanged one is not.
       images.forEach(({ element, url }, i) => {
-        url.searchParams.set("mdpx", versions[i]!);
+        url.searchParams.set("pagecat", versions[i]!);
         element.setAttribute("src", url.href);
       });
       const old = Array.from(article.childNodes);

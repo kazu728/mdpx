@@ -1,83 +1,33 @@
-# mdpx
+# pagecat
 
-Preview your Markdown the way GitHub will render it — math, Mermaid diagrams, and
-highlighted code included — without leaving the terminal. The view re-renders every
-time you save.
+Show Markdown, HTML and SVG files in your terminal. The view updates every time you save.
 
-![mdpx demo](./assets/demo.gif)
+Markdown is shown with GitHub's styling, math, Mermaid diagrams and highlighted code.
 
 ## Requirements
 
 - A terminal that speaks the kitty graphics protocol (kitty, Ghostty, WezTerm)
-- Google Chrome or Chromium — set `PUPPETEER_EXECUTABLE_PATH` if it lives outside the default location
+- Google Chrome or Chromium — set `PUPPETEER_EXECUTABLE_PATH` if it is not found
 - Node.js >= 26
 
 ## Install
 
 ```sh
-npm install -g mdpx-cli
+npm install -g pagecat
 ```
 
 ## Usage
 
 ```sh
-mdpx <file.md>
+pagecat <file.md | file.html | file.htm | file.svg>
 ```
 
 | Key | Action |
 | --- | --- |
-| Space `Ctrl-D` `Ctrl-U` | half page |
-| `g` `G` | top / bottom (`G` follows the end as the file grows) |
-| `t` | toggle theme |
-| `q` `Ctrl-C` | quit |
-
-The wheel scrolls, a click opens a `<details>`, and a wide table or formula scrolls
-sideways under the pointer, as on GitHub. Blocks that changed in the last save are marked
-in the left margin for a moment, and text added above the view does not move what you are
-reading.
-
-A link within the file scrolls to its target. A link to another file or a site is not
-followed; where it leads is shown in the status line.
-
-```sh
-mdpx <file.html>
-mdpx <file.svg>
-```
-
-| Key | Action |
-| --- | --- |
-| `t` | toggle theme (`prefers-color-scheme`); typed into the page instead while a text field or a frame of another site has focus |
+| Space `Ctrl-D` `Ctrl-U` | half page (Markdown) |
+| `g` `G` | top / bottom (Markdown) |
+| `t` | toggle theme, unless you are typing in the page |
+| `q` | quit (Markdown) |
 | `Ctrl-C` | quit |
 
-An HTML page (`.html`, `.htm`) or an SVG opens in Chrome as it is and fills the pane,
-redrawn whenever Chrome repaints it. Saving the file reloads the page where it was scrolled.
-Clicks, drags, the wheel and typing go to the page; the keys it gets are text, Enter, Tab,
-Backspace, the arrows, Page Up / Page Down and Ctrl with a letter. Navigation away from local
-files is blocked, and the blocked URL is shown in the status line.
-
-## Architecture
-
-Markdown is compiled to HTML, and one headless Chrome page stays open on it for the whole
-session. A save replaces only the top-level blocks whose HTML changed, or whose local images
-did, so a `<details>` you opened and a table you scrolled stay as they were. Chrome sends the
-page as a frame whenever it paints, and the terminal draws the frame; the wheel, clicks and
-keys go back to the page. HTML and SVG files are shown the same way, without the rendering.
-
-```mermaid
-sequenceDiagram
-    participant U as user
-    participant P as mdpx
-    participant C as headless Chrome
-    participant T as terminal
-
-    U->>P: save file.md
-    P->>P: render HTML
-    P->>C: replace the blocks that changed
-    C-->>P: frame of the painted page
-    P->>T: draw the frame
-    U->>T: wheel, click or key
-    T->>P: report it
-    P->>C: pass it to the page
-    C-->>P: frame of the painted page
-    P->>T: draw the frame
-```
+The mouse works on the page too.

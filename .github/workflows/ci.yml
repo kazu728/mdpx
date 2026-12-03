@@ -23,8 +23,8 @@ jobs:
           npm pack --pack-destination "$RUNNER_TEMP"
           mkdir "$RUNNER_TEMP/app"
           cd "$RUNNER_TEMP/app"
-          npm install "$RUNNER_TEMP"/mdpx-cli-*.tgz
-          [ "$(ls node_modules)" = "mdpx-cli" ]
-          node_modules/.bin/mdpx 2>&1 | grep -q "usage: mdpx"
-          echo "MDPX_ENTRY=$PWD/node_modules/mdpx-cli/dist/main.js" >> "$GITHUB_ENV"
+          npm install "$RUNNER_TEMP"/pagecat-*.tgz
+          [ "$(ls node_modules)" = "pagecat" ]
+          node_modules/.bin/pagecat 2>&1 | grep -q "usage: pagecat"
+          echo "PAGECAT_ENTRY=$PWD/node_modules/pagecat/dist/main.js" >> "$GITHUB_ENV"
       - run: npm run test:end-to-end

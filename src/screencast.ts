@@ -14,7 +14,7 @@ export interface ScreencastHandlers {
  * Chrome now and then stops sending frames of the viewport's size while the page goes on drawing:
  * it sends none at all, or, after a new window, frames of the headless window's own size. Nothing
  * tells the first from a page that has not changed, so a stall is reported when no frame that fits
- * comes within STALL_MS of something mdpx did to the page, or of a frame that did not fit.
+ * comes within STALL_MS of something pagecat did to the page, or of a frame that did not fit.
  */
 export class Screencast {
   private readonly session: CDPSession;
@@ -57,7 +57,7 @@ export class Screencast {
     });
   }
 
-  /** A frame should follow soon. Chrome sends only a few frames ahead of mdpx's acks, so the wait starts once mdpx has none in hand. */
+  /** A frame should follow soon. Chrome sends only a few frames ahead of pagecat's acks, so the wait starts once pagecat has none in hand. */
   expectFrame(): void {
     this.awaited = true;
     this.scheduleCheck();

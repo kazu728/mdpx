@@ -9,7 +9,7 @@ import { renderMarkdown } from "./render.ts";
 
 const READY_TIMEOUT_MS = 15000;
 const READY_POLL_MS = 20;
-const FOLLOWING_BINDING = "__mdpxFollowing";
+const FOLLOWING_BINDING = "__pagecatFollowing";
 const MARK_MS = 1500;
 const MARK_COLOR = "#2f81f7";
 const ARTICLE_MAX_WIDTH_CSS = 980;
@@ -50,7 +50,7 @@ export function markdownShell(mdPath: string): Shell {
     .shiki span { color: var(--shiki-dark); }
   }
   .markdown-body { box-sizing: border-box; min-width: 200px; max-width: ${ARTICLE_MAX_WIDTH_CSS}px; margin: 0 auto; padding: 32px; }
-  .markdown-body > .mdpx-changed { box-shadow: -12px 0 0 0 var(--bgColor-default), -16px 0 0 0 ${MARK_COLOR}; }
+  .markdown-body > .pagecat-changed { box-shadow: -12px 0 0 0 var(--bgColor-default), -16px 0 0 0 ${MARK_COLOR}; }
   .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; padding: 6px 0; }
 </style>
 </head>
@@ -81,7 +81,7 @@ async function fileVersion(url: string): Promise<string> {
 
 async function untilReady(page: BrowserPage): Promise<void> {
   const end = performance.now() + READY_TIMEOUT_MS;
-  while (!(await page.evaluate(() => window.__mdpxDocument !== undefined).catch(() => false))) {
+  while (!(await page.evaluate(() => window.__pagecatDocument !== undefined).catch(() => false))) {
     if (performance.now() > end) throw new Error("the Markdown page did not start");
     await sleep(READY_POLL_MS);
   }
@@ -96,7 +96,7 @@ async function fill(page: BrowserPage, mdPath: string): Promise<boolean> {
     return false;
   }
   await untilReady(page);
-  const images = await page.evaluate((h) => window.__mdpxDocument!.prepare(h), html);
+  const images = await page.evaluate((h) => window.__pagecatDocument!.prepare(h), html);
   const versions = await Promise.all(images.map(fileVersion));
-  return page.evaluate((v) => window.__mdpxDocument!.show(v), versions);
+  return page.evaluate((v) => window.__pagecatDocument!.show(v), versions);
 }

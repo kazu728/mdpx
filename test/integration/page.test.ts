@@ -460,7 +460,7 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
     let dir: string;
 
     before(() => {
-      dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-reload-")));
+      dir = realpathSync(mkdtempSync(join(tmpdir(), "pagecat-reload-")));
     });
 
     after(() => {
@@ -468,7 +468,7 @@ describe("html page", { skip: !exe && "no Chrome" }, () => {
     });
 
     // A save written right after the watcher started went unseen in 6 of about 180 runs of this file,
-    // so the watcher starts before the page loads the file, as in mdpx. The write that creates the
+    // so the watcher starts before the page loads the file, as in pagecat. The write that creates the
     // file can then bring one reload more than a test makes, and the tests allow for it.
     async function openWatched(name: string, content: string): Promise<{ path: string; close(): Promise<void> }> {
       const path = join(dir, name);

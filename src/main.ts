@@ -14,13 +14,13 @@ const CELL_QUERY_MS = 200;
 const GRAPHICS_QUERY_TIMEOUT_MS = 200;
 const CHROME_CLOSE_TIMEOUT_MS = 1500;
 const UNSUPPORTED_TERMINAL = "run this in a terminal that supports the kitty graphics protocol";
-const USAGE = "usage: mdpx <file.md | file.html | file.htm | file.svg>";
+const USAGE = "usage: pagecat <file.md | file.html | file.htm | file.svg>";
 const HTML_EXTENSIONS = new Set([".html", ".htm", ".svg"]);
 const HTML_QUIT_KEYS = "\x03";
 const MARKDOWN_QUIT_KEYS = `${HTML_QUIT_KEYS}q`;
 
 function warn(msg: string): void {
-  process.stderr.write(sanitizeTerminalBlock(`mdpx: ${msg}\n`));
+  process.stderr.write(sanitizeTerminalBlock(`pagecat: ${msg}\n`));
 }
 
 function errorText(e: unknown): string {

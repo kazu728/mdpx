@@ -9,7 +9,7 @@ import { findOnPath, resolveExecutable } from "../../src/chrome.ts";
 let root: string;
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "mdpx-chrome-"));
+  root = await mkdtemp(join(tmpdir(), "pagecat-chrome-"));
 });
 
 afterEach(async () => {

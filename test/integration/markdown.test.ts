@@ -60,7 +60,7 @@ describe("markdown page", { skip: !exe && "no Chrome" }, () => {
   let page: Page;
 
   before(async () => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-markdown-")));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "pagecat-markdown-")));
     docs = join(dir, "docs");
     mkdirSync(docs);
     mdPath = join(docs, "doc.md");
