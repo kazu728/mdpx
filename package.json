@@ -1,7 +1,7 @@
 {
-  "name": "mdpx-cli",
-  "version": "0.1.9",
-  "description": "Markdown preview in your terminal, with math, Mermaid diagrams, and GitHub styling; also shows HTML and SVG files",
+  "name": "pagecat",
+  "version": "0.2.0",
+  "description": "Show Markdown, HTML and SVG files in your terminal; Markdown with math, Mermaid diagrams, and GitHub styling",
   "keywords": [
     "markdown",
     "html",
@@ -19,11 +19,11 @@
   "author": "Kazuki Matsuo <kazuki.matsuo.728@gmail.com>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kazu728/mdpx.git"
+    "url": "git+https://github.com/kazu728/pagecat.git"
   },
   "type": "module",
   "bin": {
-    "mdpx": "dist/main.js"
+    "pagecat": "dist/main.js"
   },
   "files": [
     "dist"

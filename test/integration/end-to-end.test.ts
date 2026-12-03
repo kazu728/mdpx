@@ -10,8 +10,8 @@ import { decodePng } from "../support/png.ts";
 
 const exe = await resolveExecutable();
 
-/** The CLI under test: the one in src, or a built one named by MDPX_ENTRY. */
-const ENTRY = process.env.MDPX_ENTRY ?? join(import.meta.dirname, "../../src/main.ts");
+/** The CLI under test: the one in src, or a built one named by PAGECAT_ENTRY. */
+const ENTRY = process.env.PAGECAT_ENTRY ?? join(import.meta.dirname, "../../src/main.ts");
 const TTY = pathToFileURL(join(import.meta.dirname, "../support/tty.ts")).href;
 
 const ESC = "\x1b";
@@ -30,7 +30,7 @@ interface PaneOptions {
   graphics?: boolean;
 }
 
-/** mdpx in a process of its own, with this at the other end of its terminal. */
+/** pagecat in a process of its own, with this at the other end of its terminal. */
 class Pane {
   readonly child: ChildProcessWithoutNullStreams;
   readonly exited: Promise<number | null>;
@@ -38,7 +38,7 @@ class Pane {
   errors = "";
 
   constructor(path: string, { cols = 104, rows = 33, cell = [14, 31], graphics = true }: PaneOptions = {}) {
-    const env: NodeJS.ProcessEnv = { ...process.env, MDPX_TTY: `${cols}x${rows}` };
+    const env: NodeJS.ProcessEnv = { ...process.env, PAGECAT_TTY: `${cols}x${rows}` };
     delete env.HERDR_ENV;
     this.child = spawn(process.execPath, ["--import", TTY, ENTRY, path], { env });
     this.exited = new Promise((resolve) => this.child.once("close", resolve));
@@ -98,12 +98,12 @@ function alive(pid: number): boolean {
 
 const page = (color: readonly number[]) => `<!doctype html><body style="margin: 0; background: rgb(${color})"></body>`;
 
-describe("mdpx", { skip: !exe && "no Chrome" }, () => {
+describe("pagecat", { skip: !exe && "no Chrome" }, () => {
   let dir: string;
   let pane: Pane | null = null;
 
   before(() => {
-    dir = realpathSync(mkdtempSync(join(tmpdir(), "mdpx-end-to-end-")));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "pagecat-end-to-end-")));
   });
 
   afterEach(() => {

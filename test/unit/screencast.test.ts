@@ -55,7 +55,7 @@ describe("Screencast", () => {
     mock.timers.reset();
   });
 
-  test("reports a stall once a second has passed without a frame since the first thing mdpx did to the page, and only once", () => {
+  test("reports a stall once a second has passed without a frame since the first thing pagecat did to the page, and only once", () => {
     const t = setup();
     t.screencast.expectFrame();
     mock.timers.tick(600);
@@ -80,7 +80,7 @@ describe("Screencast", () => {
     assert.deepEqual(t.sent, ["Page.screencastFrameAck 7"]);
   });
 
-  test("the second starts only once the frames mdpx is handling are done, since Chrome sends only a few ahead of the acks", async () => {
+  test("the second starts only once the frames pagecat is handling are done, since Chrome sends only a few ahead of the acks", async () => {
     const t = setup();
     t.frame(1);
     t.frame(2);

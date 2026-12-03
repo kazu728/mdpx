@@ -6,9 +6,9 @@ import type { KeyEvent, MouseEvent } from "./input.ts";
 import { restoreScroll, stepSelectByArrows, stopBounce, takeThemeKey } from "./page-scripts.ts";
 import { Screencast } from "./screencast.ts";
 
-const WORLD = "mdpx";
+const WORLD = "pagecat";
 const RESTORE_QUIET_MS = 3000;
-const THEME_KEY_BINDING = "__mdpxThemeKey";
+const THEME_KEY_BINDING = "__pagecatThemeKey";
 
 type Theme = "light" | "dark";
 
